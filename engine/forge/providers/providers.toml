@@ -110,12 +110,92 @@ cached_input_per_million = 0
 supports_tools = true
 notes = "Qwen3-Coder-30B-A3B with expert offload: about 12-25 tokens/s, slow prefill, 16-32K practical context (ESTIMATE). Fallback and summariser only."
 
+[provider.google]
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+api_key_env = "GEMINI_API_KEY"
+wire = "openai-chat"
+trains_on_input = true
+# No published free-tier rate; community reports put it around 15 requests a
+# minute. 6 seconds between requests stays well inside that and honours the
+# owner's rule of equal spacing between calls. CONFIRMED live 2026-10-08: the
+# AQ.-prefixed key authenticates on this endpoint and gemini-3.8-flash streams.
+min_interval_seconds = 6
+notes = "OpenAI-compatible endpoint (CONFIRMED 2026-10-08): the transport appends /chat/completions; the key goes as Authorization: Bearer; tool calling and streaming are supported. Added for a FREE-TIER key. trains_on_input = true because the unpaid tier may use prompts to improve the vendor's products. The vendor no longer publishes free-tier rate limits; they are visible only in the account's own console, and daily quotas reset at midnight Pacific."
+
+[provider.google.model.flash]
+id = "gemini-3.8-flash"
+context = 1048576
+max_output = 65536
+tokens_per_minute = 0
+requests_per_day = 200
+input_per_million = 0.0
+output_per_million = 0.0
+cached_input_per_million = 0.0
+supports_tools = true
+notes = "Prices are 0.0 because the key is on the free tier. A zero price means the dollar cap (usd) cannot protect this deployment: every call costs $0, so only the request cap (budget.requests / --max-requests / FORGE_MAX_REQUESTS) and this requests_per_day limit guard it. requests_per_day = 200 is a DELIBERATELY CONSERVATIVE SELF-IMPOSED CEILING, not a published figure (the vendor publishes none); the router refuses this deployment once the day's count reaches it, counting rejected attempts too, and that count persists across processes in router.json. Raise it only after reading the real allowance in the account console. Model id copied from the vendor's current examples; context and max_output as supplied, UNVERIFIED against the live model list."
+
+[provider.groq]
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+wire = "openai-chat"
+trains_on_input = false
+# Groq (the inference host), not xAI's Grok. CONFIRMED 2026-10-08 from the
+# published limits page and a live model listing with the owner's key: every
+# chat model here is capped at 8,000 tokens per MINUTE, aggregate across all
+# requests, 30 requests a minute and 1,000 a day. The engine's standing prompt
+# is about 5,300 tokens, so this provider can carry one short exchange per
+# minute and nothing longer. The router's tokens_per_minute filter drops it
+# automatically once a prompt outgrows the window, and 60 seconds of spacing is
+# the only way to stay under the aggregate. Listed as a last-resort fallback and
+# a plumbing test, never as a primary. The llama models in the docs do NOT exist
+# for this key; the three below were read from the live listing.
+# trains_on_input = false is the published policy; UNVERIFIED beyond that.
+min_interval_seconds = 60
+
+[provider.groq.model.oss-20b]
+id = "openai/gpt-oss-20b"
+context = 131072
+max_output = 65536
+tokens_per_minute = 8000
+requests_per_day = 100
+input_per_million = 0.0
+output_per_million = 0.0
+supports_tools = true
+notes = "Smallest usable coding model on this key (20B, mixture of experts). requests_per_day = 100 is a self-imposed ceiling under the published 1,000. Zero price: only the request cap guards it."
+
+[provider.groq.model.qwen-27b]
+id = "qwen/qwen3.8-27b"
+context = 131072
+max_output = 16384
+tokens_per_minute = 8000
+requests_per_day = 100
+input_per_million = 0.0
+output_per_million = 0.0
+supports_tools = true
+notes = "Preview model, evaluation only per the vendor; the strongest small model on this key by published benchmarks, with a short output limit. Same self-imposed ceiling."
+
+[provider.groq.model.oss-120b]
+id = "openai/gpt-oss-120b"
+context = 131072
+max_output = 65536
+tokens_per_minute = 8000
+requests_per_day = 60
+input_per_million = 0.0
+output_per_million = 0.0
+supports_tools = true
+notes = "Largest model on this key. Tighter self-imposed ceiling because the owner asked for fewer requests as model size grows. The same 8,000 tokens-per-minute wall applies."
+
 # Role chains, in fallback order (plan section 5 and 6.13). The router walks a
 # chain after filtering out deployments that cannot hold the prompt, lack tool
 # support when tools are required, or sit in a cooldown.
+# google:flash leads every chain while it is the only configured key; the
+# earlier entries stay behind it as fallbacks for when their keys arrive.
+# The groq entries sit after every paid fallback and run smallest to largest,
+# as the owner asked: climb in size only when the smaller model is unavailable,
+# and spend fewer requests the larger the model.
 [role]
-planner = ["deepseek:pro", "zai:glm-5.3"]
-critic = ["zai:glm-5.3", "deepseek:pro"]
-coder = ["zai:glm-5.3-flash", "deepseek:flash", "deepseek:pro"]
-summariser = ["zai:glm-4.7-flash", "deepseek:flash", "local:qwen3-coder"]
-small = ["zai:glm-4.7-flash", "deepseek:flash"]
+planner = ["google:flash", "deepseek:pro", "zai:glm-5.3", "groq:qwen-27b", "groq:oss-120b"]
+critic = ["google:flash", "zai:glm-5.3", "deepseek:pro", "groq:qwen-27b", "groq:oss-120b"]
+coder = ["google:flash", "zai:glm-5.3-flash", "deepseek:flash", "deepseek:pro", "groq:oss-20b", "groq:qwen-27b", "groq:oss-120b"]
+summariser = ["google:flash", "zai:glm-4.7-flash", "deepseek:flash", "local:qwen3-coder", "groq:oss-20b"]
+small = ["google:flash", "zai:glm-4.7-flash", "deepseek:flash", "groq:oss-20b"]

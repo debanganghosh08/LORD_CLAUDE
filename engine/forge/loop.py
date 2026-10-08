@@ -108,7 +108,8 @@ class Loop:
     def __init__(self, *, root: Path, sid: str, registry: Registry, router: Router, budget: Budget, audit: Audit,
                  tools: ToolRegistry, ctx: ToolContext, role: str = "coder", scrubber: Scrubber | None = None,
                  key_for: Callable[[str], str] = api_key, reasoning: str = "",
-                 memory_tokens: int = DEFAULT_MEMORY_TOKENS, clock: Callable[[], float] = time.monotonic) -> None:
+                 memory_tokens: int = DEFAULT_MEMORY_TOKENS, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self.root = Path(root)
         self.sid = sid
         self.registry = registry
@@ -123,6 +124,10 @@ class Loop:
         self.reasoning = reasoning
         self.memory_tokens = memory_tokens
         self.clock = clock
+        self.sleep = sleep
+        # Provider name -> clock reading when the last request to it was sent.
+        # Drives the politeness spacing in `_send`.
+        self._last_sent: dict[str, float] = {}
         self._on_event: OnEvent = lambda kind, payload: None
         self._repairs: set[str] = set()
         self._turn = 0
@@ -237,6 +242,21 @@ class Loop:
                                   variable=exc.variable)
                 self._emit("retry", turn=self._turn, ref=ref, next=following, error_kind="missing_key", message=str(exc))
                 continue
+            # Politeness spacing: never send to the same provider sooner than it
+            # asks. The wait counts against the wall clock like any other time
+            # spent, and it happens before the attempt is counted or sent.
+            interval = dep.limits.min_interval_seconds
+            if interval > 0 and dep.provider in self._last_sent:
+                wait = interval - (self.clock() - self._last_sent[dep.provider])
+                if wait > 0:
+                    self._emit("retry", turn=self._turn, ref=ref, next="", error_kind="spacing", wait_seconds=round(wait, 2),
+                               message=f"waiting {wait:.1f}s before the next request to {dep.provider}")
+                    self.sleep(wait)
+            try:
+                self.budget.start_request(dep)   # counts the attempt whether or not the provider accepts it
+            except BudgetExceeded as exc:
+                raise _Stop("budget", cap=exc.which, limit=exc.limit, spent=exc.spent, ref=ref) from None
+            self._last_sent[dep.provider] = self.clock()
             body = build_body(prompt_messages, specs, dep, stream=True, reasoning=self.reasoning)
             box: dict[str, ScrubReport] = {}
             stats: dict[str, int] = {}

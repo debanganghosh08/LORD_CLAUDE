@@ -85,7 +85,7 @@ def merge(deltas: Iterable[Delta]) -> tuple[Message, Usage, str]:
             index = max(slots) + 1 if slots else 0
             while index in slots:
                 index += 1
-        return slots.setdefault(index, {"index": index, "id": "", "name": "", "args": []})
+        return slots.setdefault(index, {"index": index, "id": "", "name": "", "args": [], "extra": {}, "function_extra": {}})
 
     for d in deltas:
         t = _str(getattr(d, "text", ""))
@@ -106,6 +106,12 @@ def merge(deltas: Iterable[Delta]) -> tuple[Message, Usage, str]:
                 slot["name"] = name
             if args:
                 slot["args"].append(args)
+            # Provider metadata: later fragments may repeat or complete it; a
+            # later non-empty value wins, an empty one never erases.
+            for key, store in (("tool_call_extra", "extra"), ("tool_call_function_extra", "function_extra")):
+                found = getattr(d, key, None)
+                if isinstance(found, dict):
+                    slot[store].update({k: v for k, v in found.items() if v not in ("", None)})
         fr = _str(getattr(d, "finish_reason", ""))
         if fr:
             finish = fr
@@ -123,6 +129,8 @@ def merge(deltas: Iterable[Delta]) -> tuple[Message, Usage, str]:
             name=slot["name"],
             arguments=parsed if parsed is not None else {},
             raw_arguments=raw,
+            extra=dict(slot["extra"]),
+            function_extra=dict(slot["function_extra"]),
         ))
     message = Message(role="assistant", content="".join(text), tool_calls=calls, reasoning="".join(reasoning))
     return message, usage if usage is not None else Usage(), finish

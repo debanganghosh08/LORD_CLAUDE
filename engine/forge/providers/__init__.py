@@ -28,6 +28,11 @@ class Limits:
     max_output: int
     tokens_per_minute: int = 0    # 0 means unpublished
     requests_per_day: int = 0     # 0 means unpublished
+    #: Politeness spacing: the loop waits at least this long after the previous
+    #: request to the same provider before sending the next. 0 means none. It is
+    #: how a free tier is used without hammering it, and it is enforced in the
+    #: loop rather than left to habit.
+    min_interval_seconds: float = 0.0
 
 
 @dataclass(slots=True)
@@ -117,6 +122,8 @@ def _deployment(provider: str, ptable: dict[str, Any], model_key: str, mtable: d
         max_output=int(_require(mtable, "max_output", int, where)),
         tokens_per_minute=int(mtable.get("tokens_per_minute", 0)),
         requests_per_day=int(mtable.get("requests_per_day", 0)),
+        # A provider-level value applies to every model; a model may override it.
+        min_interval_seconds=float(mtable.get("min_interval_seconds", ptable.get("min_interval_seconds", 0.0))),
     )
     prices = Prices(
         input_per_million=_number(mtable, "input_per_million", where),

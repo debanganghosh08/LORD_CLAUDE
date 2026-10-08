@@ -21,6 +21,14 @@ class ToolCall:
     name: str
     arguments: dict[str, Any]     # already parsed; see raw_arguments for the original
     raw_arguments: str = ""       # verbatim JSON text, kept for audit and repair
+    #: Opaque provider metadata that arrived on the tool call and must be sent
+    #: back unchanged on the next turn. `extra` holds keys that sat beside
+    #: `id`/`type`/`function`; `function_extra` holds keys that sat inside
+    #: `function` beside `name`/`arguments`. At least one provider's thinking
+    #: models refuse the follow-up request when their reasoning signature is
+    #: dropped, found live on 2026-10-08 (HTTP 400 on turn two).
+    extra: dict[str, Any] = field(default_factory=dict)
+    function_extra: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -88,14 +96,7 @@ def to_wire(messages: list[Message]) -> list[dict[str, Any]]:
         if m.tool_call_id:
             d["tool_call_id"] = m.tool_call_id
         if m.tool_calls:
-            d["tool_calls"] = [
-                {
-                    "id": c.id,
-                    "type": "function",
-                    "function": {"name": c.name, "arguments": _arguments_text(c)},
-                }
-                for c in m.tool_calls
-            ]
+            d["tool_calls"] = [_tool_call_wire(c) for c in m.tool_calls]
         wire.append(d)
     return wire
 
@@ -129,6 +130,23 @@ def _str(value: Any) -> str:
     return value if isinstance(value, str) else ("" if value is None else str(value))
 
 
+#: Keys the wire shape defines; anything else on a tool call is provider metadata.
+TOOL_CALL_KNOWN = frozenset({"id", "type", "function", "index"})
+FUNCTION_KNOWN = frozenset({"name", "arguments"})
+
+
+def _tool_call_wire(c: ToolCall) -> dict[str, Any]:
+    """The wire form of one tool call. Known keys are emitted in a fixed order
+    first so the JSON stays byte-stable; provider metadata follows, sorted."""
+    fn: dict[str, Any] = {"name": c.name, "arguments": _arguments_text(c)}
+    for k in sorted(c.function_extra):
+        fn[k] = c.function_extra[k]
+    out: dict[str, Any] = {"id": c.id, "type": "function", "function": fn}
+    for k in sorted(c.extra):
+        out[k] = c.extra[k]
+    return out
+
+
 def tool_calls_from_wire(payload: Any) -> list[ToolCall]:
     """ToolCalls from a wire `tool_calls` list. Tolerates missing ids (synthesised
     as `call_<n>`), missing names and arguments that are not a JSON object (kept
@@ -147,6 +165,8 @@ def tool_calls_from_wire(payload: Any) -> list[ToolCall]:
             name=_str(fn.get("name")),
             arguments=parsed if parsed is not None else {},
             raw_arguments=raw,
+            extra={k: v for k, v in item.items() if k not in TOOL_CALL_KNOWN},
+            function_extra={k: v for k, v in fn.items() if k not in FUNCTION_KNOWN},
         ))
     return calls
 

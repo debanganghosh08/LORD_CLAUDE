@@ -237,6 +237,7 @@ class Caps:
     wall_seconds: int
     input_tokens: int = 0         # 0 means no separate cap
     output_tokens: int = 0
+    requests: int = 0             # model attempts per run, sent or rejected; 0 means no cap
 
 class BudgetExceeded(Exception):
     def __init__(self, which: str, limit: float, spent: float) -> None: ...
@@ -244,16 +245,23 @@ class BudgetExceeded(Exception):
 class Budget:
     def __init__(self, caps: Caps, *, clock=time.monotonic, ledger_path: Path | None = None) -> None: ...
     def start_turn(self) -> None: ...                 # raises BudgetExceeded("turns"/"wall_seconds")
+    def start_request(self, deployment) -> None: ...  # before every attempt; raises BudgetExceeded("requests")
     def charge(self, deployment, usage: Usage) -> float: ...   # returns dollars added
     def remaining(self) -> dict[str, float]: ...
     def snapshot(self) -> dict[str, Any]: ...
+    def daily_spend(self) -> dict[str, float]: ...               # {date: usd} from the ledger
+    def daily_requests(self) -> dict[str, dict[str, int]]: ...   # {date: {ref: attempts}} from the ledger
 ```
 
 Caps are mandatory: constructing a `Budget` without them is a programming error,
 and the command-line entry point supplies defaults. Retries and rate-limit waits
-count against the wall clock. Cost is computed from the deployment's prices, with
-cached input priced separately when the provider reports it. The daily ledger is
-append-only and keyed by date.
+count against the wall clock. The request cap counts every attempt before it is
+sent, including one the provider then rejects, because a rejected request still
+spends a free tier's quota and a zero price makes the dollar cap useless there.
+Cost is computed from the deployment's prices, with cached input priced
+separately when the provider reports it. The daily ledger is append-only and
+keyed by date; it holds one line per attempt (`requests`) and one per charge
+(`usd` and tokens).
 
 ---
 

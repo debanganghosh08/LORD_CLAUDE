@@ -45,6 +45,11 @@ class Delta:
     tool_call_id: str = ""
     tool_call_name: str = ""
     tool_call_arguments: str = ""   # fragment
+    #: Provider metadata on the fragment, beside id/type/function and inside
+    #: function beside name/arguments. Carried, never interpreted, so it can be
+    #: echoed back (a thinking model's reasoning signature, for one).
+    tool_call_extra: dict[str, Any] = field(default_factory=dict)
+    tool_call_function_extra: dict[str, Any] = field(default_factory=dict)
     finish_reason: str = ""
     usage: Usage | None = None
 
@@ -150,6 +155,8 @@ def _chunk_deltas(chunk: dict[str, Any]) -> list[Delta]:
                 tool_call_id=_str(frag.get("id")),
                 tool_call_name=_str(fn.get("name")),
                 tool_call_arguments=_str(fn.get("arguments")),
+                tool_call_extra={k: v for k, v in frag.items() if k not in ("index", "id", "type", "function")},
+                tool_call_function_extra={k: v for k, v in fn.items() if k not in ("name", "arguments")},
             ))
     finish = _str(choice.get("finish_reason"))
     usage = usage_from_wire(chunk["usage"]) if isinstance(chunk.get("usage"), dict) else None

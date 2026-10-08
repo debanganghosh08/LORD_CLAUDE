@@ -1,7 +1,7 @@
 """`forge`: the headless command-line interface.
 
     python -m forge.cli -p "<prompt>" [--output-format text|json] [--model REF] [--role ROLE]
-                        [--max-turns N] [--max-budget-usd X] [--max-seconds N] [--root PATH]
+                        [--max-turns N] [--max-budget-usd X] [--max-seconds N] [--max-requests N] [--root PATH]
     python -m forge.cli doctor [--root PATH]
 
 Exit codes: 0 the run ended with the model's answer; 1 the run stopped for a
@@ -200,7 +200,7 @@ def outcome_json(outcome: Outcome, session: Session) -> dict[str, Any]:
 
 def run_prompt(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     settings = load(args.root).with_overrides(turns=args.max_turns, usd=args.max_budget_usd, wall_seconds=args.max_seconds,
-                                              role=args.role)
+                                              requests=args.max_requests, role=args.role)
     try:
         session = assemble(settings, model=args.model)
     except RegistryError as exc:
@@ -231,7 +231,8 @@ def doctor_lines(root: Path) -> tuple[list[str], int]:
         lines.append(f"config: {problem}")
         problems += 1
     lines.append(f"config: role={settings.role} autonomy={settings.autonomy} local_only={settings.local_only} "
-                 f"caps: turns={settings.caps.turns} usd={settings.caps.usd} wall_seconds={settings.caps.wall_seconds}")
+                 f"caps: turns={settings.caps.turns} usd={settings.caps.usd} wall_seconds={settings.caps.wall_seconds} "
+                 f"requests={settings.caps.requests or 'uncapped'}")
     try:
         registry = load_registry(settings.providers_path)
     except (OSError, ValueError) as exc:
@@ -291,6 +292,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-turns", type=int)
     parser.add_argument("--max-budget-usd", type=float)
     parser.add_argument("--max-seconds", type=int)
+    parser.add_argument("--max-requests", type=int,
+                        help="stop after this many model requests; a request the provider rejects counts too")
     parser.add_argument("--root", type=Path, default=None, help="workspace root (default: the current directory)")
     parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
     return parser
@@ -313,6 +316,7 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None, err: TextI
         _positive("--max-turns", args.max_turns)
         _positive("--max-budget-usd", args.max_budget_usd)
         _positive("--max-seconds", args.max_seconds)
+        _positive("--max-requests", args.max_requests)
         if args.command == "doctor":
             if args.prompt is not None:
                 raise UsageError("doctor takes no prompt")

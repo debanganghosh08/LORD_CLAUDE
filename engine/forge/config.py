@@ -29,6 +29,11 @@ CONFIG_FILE_NAME = "forge.toml"
 DEFAULT_TURNS = 40
 DEFAULT_USD = 2.00
 DEFAULT_WALL_SECONDS = 1800
+#: Requests per run, counting rejected attempts. On a free tier every call costs
+#: nothing, so the dollar cap protects nothing and this is the cap that matters.
+#: Generous enough for a real task, small enough that a runaway loop cannot
+#: burn a day's allowance. Set to 0 in forge.toml to remove it.
+DEFAULT_REQUESTS = 50
 DEFAULT_ROLE = "coder"
 #: A1: autonomous inside the sandbox and the workspace; anything touching the
 #: host asks. See ADR 0005 section 7.
@@ -38,7 +43,7 @@ AUTONOMY_LEVELS = ("A0", "A1", "A2")
 
 def default_caps() -> Caps:
     """The ceilings a run gets when nothing configures them."""
-    return Caps(turns=DEFAULT_TURNS, usd=DEFAULT_USD, wall_seconds=DEFAULT_WALL_SECONDS)
+    return Caps(turns=DEFAULT_TURNS, usd=DEFAULT_USD, wall_seconds=DEFAULT_WALL_SECONDS, requests=DEFAULT_REQUESTS)
 
 
 @dataclass(slots=True)
@@ -65,7 +70,7 @@ class Settings:
         """A copy with command-line values applied, ignoring `None` so an unset
         flag does not erase a configured value."""
         caps = self.caps
-        cap_names = {"turns", "usd", "wall_seconds", "input_tokens", "output_tokens"}
+        cap_names = {"turns", "usd", "wall_seconds", "input_tokens", "output_tokens", "requests"}
         cap_values = {k: v for k, v in values.items() if k in cap_names and v is not None}
         if cap_values:
             caps = replace(caps, **cap_values)
@@ -146,6 +151,7 @@ def load(root: Path) -> Settings:
         wall_seconds=_as_int(budget.get("wall_seconds"), DEFAULT_WALL_SECONDS),
         input_tokens=_as_int(budget.get("input_tokens"), 0),
         output_tokens=_as_int(budget.get("output_tokens"), 0),
+        requests=_as_int(budget.get("requests"), DEFAULT_REQUESTS),
     )
     caps = Caps(
         turns=_as_int(os.environ.get("FORGE_MAX_TURNS"), caps.turns),
@@ -153,6 +159,7 @@ def load(root: Path) -> Settings:
         wall_seconds=_as_int(os.environ.get("FORGE_MAX_SECONDS"), caps.wall_seconds),
         input_tokens=caps.input_tokens,
         output_tokens=caps.output_tokens,
+        requests=_as_int(os.environ.get("FORGE_MAX_REQUESTS"), caps.requests),
     )
 
     autonomy = str(os.environ.get("FORGE_AUTONOMY") or data.get("autonomy") or DEFAULT_AUTONOMY)
