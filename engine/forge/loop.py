@@ -42,6 +42,10 @@ STOP_REASONS = ("end_turn", "budget", "max_turns", "stuck", "error", "no_candida
 EVENT_KINDS = ("turn", "model", "text", "reasoning", "tool_call", "tool_result", "usage", "retry", "error", "stop")
 #: Tool arguments longer than this are audited as a digest plus a length.
 LARGE_ARGS_CHARS = 2000
+#: The longest the loop will wait, once, for a provider's per-minute window or
+#: a cooldown to clear before giving up on a turn. A bucket window is 60 s and
+#: a default cooldown 30 s, so this covers either with slack and never a stall.
+WAIT_FOR_CAPACITY_SECONDS = 90.0
 MALFORMED = "malformed_tool_call"
 OnEvent = Callable[[str, dict[str, Any]], None]
 
@@ -217,6 +221,20 @@ class Loop:
             self.audit.append("error", sid=self.sid, turn=self._turn, error_kind="registry", message=str(exc))
             raise _Stop("error", error_kind="registry", message=str(exc)) from None
         candidates = self.router.candidates(self.role, prompt_tokens=size, needs_tools=bool(specs))
+        if not candidates:
+            # Every exclusion may be one that time cures: a per-minute token
+            # bucket about to empty, or a cooldown about to end. Wait once,
+            # bounded, rather than stop a run that would succeed shortly. The
+            # wait counts against the wall clock like any other time.
+            wait = self.router.seconds_until_available(self.role, prompt_tokens=size, needs_tools=bool(specs))
+            left = self.budget.remaining().get("wall_seconds", float("inf"))
+            if 0.0 < wait <= min(WAIT_FOR_CAPACITY_SECONDS, left):
+                self._emit("retry", turn=self._turn, ref="", next="", error_kind="capacity", wait_seconds=round(wait, 2),
+                           message=f"waiting {wait:.1f}s for a provider's per-minute window to clear")
+                self.audit.append("decision", sid=self.sid, turn=self._turn, action="wait", error_kind="capacity",
+                                  wait_seconds=round(wait, 2))
+                self.sleep(wait)
+                candidates = self.router.candidates(self.role, prompt_tokens=size, needs_tools=bool(specs))
         if not candidates:
             window = max((d.limits.context - d.limits.max_output for d in chain), default=0)
             if chain and size > window:

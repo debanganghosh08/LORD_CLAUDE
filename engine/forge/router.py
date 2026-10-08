@@ -87,7 +87,8 @@ class Router:
                 if prompt_tokens > limits.tokens_per_minute:
                     continue
                 bucket = self._buckets.get(ref)
-                if bucket and now <= bucket["until"] and bucket["used"] + prompt_tokens > limits.tokens_per_minute:
+                # Half-open window: at exactly the deadline the minute is over.
+                if bucket and now < bucket["until"] and bucket["used"] + prompt_tokens > limits.tokens_per_minute:
                     continue
             if limits.requests_per_day and self._daily.get(ref, 0) >= limits.requests_per_day:
                 continue
@@ -99,6 +100,41 @@ class Router:
                 continue
             out.append(dep)
         return out
+
+    def seconds_until_available(self, role: str, *, prompt_tokens: int, needs_tools: bool) -> float:
+        """How long until some deployment in the chain could take this prompt,
+        considering only the one exclusion that is self-imposed and that time
+        cures: a per-minute token bucket that will have emptied.
+
+        A cooldown is deliberately NOT waited for. A cooldown exists because the
+        provider rejected a request, and the rule is to stop when rejected, not
+        to retry after a pause; that behaviour is proven by test and must stay.
+
+        0.0 means a candidate is available now. `inf` means waiting cannot help.
+        The loop uses this to wait once, bounded, instead of stopping a run that
+        would succeed a few seconds later."""
+        if self.candidates(role, prompt_tokens=prompt_tokens, needs_tools=needs_tools):
+            return 0.0
+        now = self.clock()
+        best = float("inf")
+        for dep in self.registry.chain(role):
+            ref = dep.ref()
+            limits = dep.limits
+            if limits.context < prompt_tokens + limits.max_output:
+                continue
+            if limits.tokens_per_minute and prompt_tokens > limits.tokens_per_minute:
+                continue
+            if limits.requests_per_day and self._daily.get(ref, 0) >= limits.requests_per_day:
+                continue
+            if needs_tools and not dep.supports_tools:
+                continue
+            if self.cooled_down(ref) > 0:
+                continue
+            bucket = self._buckets.get(ref)
+            if (limits.tokens_per_minute and bucket and now < bucket["until"]
+                    and bucket["used"] + prompt_tokens > limits.tokens_per_minute):
+                best = min(best, max(bucket["until"] - now, 0.0))
+        return best
 
     def _remaining_usd(self) -> float | None:
         if self.budget is None:
@@ -122,7 +158,7 @@ class Router:
         self._daily[ref] = self._daily.get(ref, 0) + 1
         if attempt.usage is not None:
             bucket = self._buckets.get(ref)
-            if bucket is None or now > bucket["until"]:
+            if bucket is None or now >= bucket["until"]:
                 bucket = {"until": now + BUCKET_WINDOW_SECONDS, "used": 0.0}
                 self._buckets[ref] = bucket
             bucket["used"] += attempt.usage.input_tokens + attempt.usage.output_tokens
