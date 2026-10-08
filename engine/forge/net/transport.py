@@ -12,7 +12,7 @@ import http.client
 import json
 import ssl
 import urllib.parse
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
@@ -211,7 +211,8 @@ def _events(resp: http.client.HTTPResponse, stats: dict[str, int]) -> Iterator[s
 
 def stream(endpoint: Endpoint, body: dict[str, Any], *, scrubber: Scrubber, api_key: str,
            on_scrub: Callable[[ScrubReport], None] | None = None,
-           stats: dict[str, int] | None = None) -> Iterator[Delta]:
+           stats: dict[str, int] | None = None,
+           scrub_allow: Iterable[str] = ()) -> Iterator[Delta]:
     """Send `body` to `endpoint` and yield one Delta per streamed fragment.
 
     The body is serialised, scrubbed, and `on_scrub` sees the report before any
@@ -226,7 +227,7 @@ def stream(endpoint: Endpoint, body: dict[str, Any], *, scrubber: Scrubber, api_
     for key in ("skipped", "events", "bytes"):
         counters.setdefault(key, 0)
     text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
-    scrubbed, report = scrubber.scrub(text)
+    scrubbed, report = scrubber.scrub(text, allow=scrub_allow)
     if on_scrub is not None:
         on_scrub(report)
     payload = scrubbed.encode("utf-8")
@@ -314,8 +315,8 @@ def stream(endpoint: Endpoint, body: dict[str, Any], *, scrubber: Scrubber, api_
 
 
 def complete(endpoint: Endpoint, body: dict[str, Any], *, scrubber: Scrubber,
-             api_key: str) -> tuple[Message, Usage, str]:
+             api_key: str, scrub_allow: Iterable[str] = ()) -> tuple[Message, Usage, str]:
     """`stream` merged into the assistant message, its usage and finish reason."""
     from forge.providers.openai_compat import merge  # the adapter imports Endpoint from here
 
-    return merge(stream(endpoint, body, scrubber=scrubber, api_key=api_key))
+    return merge(stream(endpoint, body, scrubber=scrubber, api_key=api_key, scrub_allow=scrub_allow))

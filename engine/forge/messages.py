@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from collections.abc import Sequence
 from typing import Any, Literal
 
 Role = Literal["system", "user", "assistant", "tool"]
@@ -128,6 +129,31 @@ def _int(value: Any) -> int:
 
 def _str(value: Any) -> str:
     return value if isinstance(value, str) else ("" if value is None else str(value))
+
+
+def opaque_values(messages: Sequence[Message], *, min_length: int = 16) -> tuple[str, ...]:
+    """Every string the provider attached to a tool call as opaque metadata and
+    expects back unchanged. The scrubber is told to leave these alone: by shape
+    they look exactly like credentials, and redacting them makes the provider
+    refuse the follow-up turn."""
+    found: list[str] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, str):
+            if len(value) >= min_length:
+                found.append(value)
+        elif isinstance(value, dict):
+            for v in value.values():
+                walk(v)
+        elif isinstance(value, (list, tuple)):
+            for v in value:
+                walk(v)
+
+    for m in messages:
+        for c in m.tool_calls:
+            walk(c.extra)
+            walk(c.function_extra)
+    return tuple(dict.fromkeys(found))
 
 
 #: Keys the wire shape defines; anything else on a tool call is provider metadata.

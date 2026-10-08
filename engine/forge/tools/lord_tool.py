@@ -78,7 +78,8 @@ def lord(ctx: ToolContext, args: dict) -> ToolResult:
     }
     assert "LORD_HOOK_ACTIVE" not in env
     started = time.time() - 1.0  # a second of slack for clock granularity
-    done = ctx.runner.run(argv, cwd=ctx.root, timeout=int(args.get("timeout", DEFAULT_TIMEOUT)), env=env)
+    runner = ctx.host_runner if ctx.host_runner is not None else ctx.runner   # never a sandbox (E2)
+    done = runner.run(argv, cwd=ctx.root, timeout=int(args.get("timeout", DEFAULT_TIMEOUT)), env=env)
     recorded = _recorded_files(ctx, command, started)
     files = recorded if recorded is not None else _named_files(ctx, done.stdout)
     parts = [done.stdout.rstrip("\n")]

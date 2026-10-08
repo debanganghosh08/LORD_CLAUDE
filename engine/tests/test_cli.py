@@ -103,7 +103,9 @@ def call_main(*args: str) -> tuple[int, str, str]:
 
 def test_prompt_subprocess_json_output_and_exit_zero(workspace: Path, fake: FakeProvider):
     fake.script(tool_scenario("Write", '{"file_path": "note.txt", "content": "from the subprocess"}'), text_scenario("All done."))
-    done = run_forge("-p", "write a note", "--root", str(workspace), "--output-format", "json", "--max-turns", "5", cwd=workspace)
+    # E2: the configured mode is `default`, under which a headless Write is ask -> deny; the write needs acceptEdits
+    done = run_forge("-p", "write a note", "--root", str(workspace), "--output-format", "json", "--max-turns", "5",
+                     "--permission-mode", "acceptEdits", cwd=workspace)
     assert done.returncode == EXIT_OK, done.stderr
     result = json.loads(done.stdout)
     assert result["type"] == "result" and result["stop_reason"] == "end_turn" and result["result"] == "All done."

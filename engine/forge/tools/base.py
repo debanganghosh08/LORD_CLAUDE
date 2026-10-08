@@ -9,6 +9,10 @@ defaults so the contract's constructor calls still work:
 - `ask`: the input channel `AskUser` uses when `interactive` is true. The
   contract only specifies headless behaviour; without a channel an
   interactive session has nothing to call and must still never block.
+- `host_runner` (E2): the runner the `Lord` tool uses. `runner` is the
+  selected backend (host, WSL or Docker) for `Bash`; `python -m lord` cannot
+  execute inside a sandbox, so it always runs on the host. None means
+  `runner` is the host runner already.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ class ToolContext:
     interactive: bool = False     # False in headless mode: AskUser must fail, never block
     ask: Callable[[str, list[str]], str] | None = None
     read_files: set[str] = field(default_factory=set)
+    host_runner: Runner | None = None
 
 
 @dataclass(slots=True)

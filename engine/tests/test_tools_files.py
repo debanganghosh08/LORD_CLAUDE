@@ -180,6 +180,42 @@ def test_grep_modes(world):
     assert none.ok and none.files == [] and "No matches" in none.text
 
 
+# --- credential-shaped files are never listed or searched ------------------------------------
+
+def test_glob_and_grep_leave_credential_shaped_files_out(world):
+    ws, _ = world
+    ctx = make_ctx(ws)
+    for rel in (".env", ".env.local", "server.pem", "certs/private.key", ".ssh/id_rsa", "home/.aws/credentials", ".npmrc",
+                ".config/forge/keys.env", "ID_RSA.pub", "deploy/.netrc"):
+        write(ws / rel, "SECRET=main\n")
+    write(ws / "x.env.example", "PUBLIC=main\n")
+    write(ws / "config" / "forge.toml", "main = 1\n")
+    everything = _call(ctx, "Glob", pattern="**/*")
+    assert everything.ok and everything.files
+    assert not [f for f in everything.files if "SECRET" in (ws / f).read_text()], everything.files
+    assert "x.env.example" in everything.files and "config/forge.toml" in everything.files
+    assert _call(ctx, "Glob", pattern=".env").files == [] and _call(ctx, "Glob", pattern="**/*.pem").files == []
+    assert _call(ctx, "Glob", pattern="*", path=".ssh").files == [], "a listing of the directory itself finds nothing"
+    hits = _call(ctx, "Grep", pattern="SECRET", output_mode="content")
+    assert hits.ok and hits.files == [] and "No matches" in hits.text, hits.text
+    assert _call(ctx, "Grep", pattern="SECRET", path=".env").files == [], "the file named directly is skipped too"
+    assert _call(ctx, "Grep", pattern="SECRET", path=".ssh").files == []
+    assert _call(ctx, "Grep", pattern="PUBLIC").files == ["x.env.example"]
+    assert _call(ctx, "Grep", pattern="main", glob="*.toml").files == ["config/forge.toml"]
+    # Read itself is not refused here: that is `Permissions.decide`'s job, where an allow rule can lift it
+    assert _call(ctx, "Read", file_path=".env").ok
+
+
+def test_credential_match_table():
+    from forge.tools.paths import credential_match
+    assert credential_match([".env"]) == ".env" and credential_match(["a", ".env.local"]) == ".env.*"
+    assert credential_match([".ssh", "config"]) == ".ssh/" and credential_match(["home", ".aws", "credentials"]) == ".aws/"
+    assert credential_match([".config", "forge", "keys.env"]) == ".config/forge/" and credential_match([".config", "forge"]) == ".config/forge/"
+    assert credential_match([".config", "other", "x"]) == "" and credential_match(["forge", "x"]) == ""
+    assert credential_match(["SERVER.PEM"]) == "*.pem" and credential_match(["id_ed25519.pub"]) == "id_ed25519*"
+    assert credential_match([]) == "" and credential_match(["x.env.example"]) == "" and credential_match(["envrc"]) == ""
+
+
 # --- containment -------------------------------------------------------------------------
 
 def _hostile(ws: Path, outside: Path) -> list[str]:

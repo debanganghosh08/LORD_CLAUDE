@@ -44,7 +44,8 @@ class Completed:
 
 
 class Runner(Protocol):
-    def run(self, argv: list[str], *, cwd: Path, timeout: int, env: dict[str, str] | None = None) -> Completed: ...
+    def run(self, argv: list[str], *, cwd: Path, timeout: int, env: dict[str, str] | None = None,
+            stdin: str | None = None) -> Completed: ...
     def start(self, argv: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> str: ...
     def poll(self, shell_id: str) -> tuple[str, bool]: ...
     def kill(self, shell_id: str) -> None: ...
@@ -178,16 +179,22 @@ class HostRunner:
 
     # --- foreground ----------------------------------------------------------------
 
-    def run(self, argv: list[str], *, cwd: Path, timeout: int, env: dict[str, str] | None = None) -> Completed:
+    def run(self, argv: list[str], *, cwd: Path, timeout: int, env: dict[str, str] | None = None,
+            stdin: str | None = None) -> Completed:
         """Run to completion. A missing program is exit `NOT_FOUND_EXIT` (127)
         with the reason on stderr, never an exception; a timeout kills the
-        tree and returns `timed_out=True` with whatever output arrived."""
+        tree and returns `timed_out=True` with whatever output arrived.
+        `stdin`, when given, is written to the child's standard input (E2: a
+        hook handler's payload); without it the child reads from the null
+        device, exactly as in E1."""
         argv = check_argv(argv)
         started = time.monotonic()
+        data = stdin.encode("utf-8") if stdin is not None else None
         try:
             proc = subprocess.Popen(
                 argv, cwd=str(cwd), env=self.effective_env(env), shell=False,
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_popen_kwargs(),
+                stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_popen_kwargs(),
             )
         except FileNotFoundError:
             return Completed(argv, NOT_FOUND_EXIT, "", f"program not found: {argv[0]}", time.monotonic() - started)
@@ -195,7 +202,7 @@ class HostRunner:
             return Completed(argv, CANNOT_START_EXIT, "", f"cannot start {argv[0]}: {exc}", time.monotonic() - started)
         timed_out = False
         try:
-            out, err = proc.communicate(timeout=timeout)
+            out, err = proc.communicate(input=data, timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             kill_tree(proc)

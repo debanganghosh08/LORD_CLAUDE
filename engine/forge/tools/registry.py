@@ -38,7 +38,12 @@ class Registry:
     def get(self, name: str) -> ToolSpec | None:
         return self._specs.get(name)
 
-    def call(self, ctx: ToolContext, name: str, arguments: dict) -> ToolResult:
+    def check(self, name: str, arguments: object) -> ToolResult | None:
+        """The failure a call of `name` with `arguments` would produce before
+        any handler runs (unknown tool, not an object, schema violation), or
+        None when the call is well-formed. The loop asks this before the
+        hooks and the permissions see the call (E2), so a malformed call is
+        answered without consulting them."""
         spec = self._specs.get(name)
         if spec is None:
             return failure(f"Unknown tool {name!r}. Available tools: {', '.join(self._specs)}")
@@ -47,6 +52,13 @@ class Registry:
         errors = validate(spec.parameters, arguments)
         if errors:
             return failure(f"Invalid arguments for {name}: " + "; ".join(errors), errors=errors)
+        return None
+
+    def call(self, ctx: ToolContext, name: str, arguments: dict) -> ToolResult:
+        rejected = self.check(name, arguments)
+        if rejected is not None:
+            return rejected
+        spec = self._specs[name]
         try:
             return spec.handler(ctx, arguments)
         except ContainmentError as exc:

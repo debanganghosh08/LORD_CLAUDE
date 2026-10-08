@@ -2,16 +2,26 @@
 
     python -m forge.cli -p "<prompt>" [--output-format text|json] [--model REF] [--role ROLE]
                         [--max-turns N] [--max-budget-usd X] [--max-seconds N] [--max-requests N] [--root PATH]
+                        [--permission-mode plan|default|acceptEdits|auto] [--autonomy A0|A1|A2]
+                        [--backend auto|host|wsl|docker] [--session-id SID]
     python -m forge.cli doctor [--root PATH]
+    python -m forge.cli resume <sid> [-p "<follow-up>"] [--root PATH]
+    python -m forge.cli undo [n] [--root PATH]
+    python -m forge.cli checkpoints [--root PATH]
 
 Exit codes: 0 the run ended with the model's answer; 1 the run stopped for a
-cap, an error or an exhausted chain (and `doctor` found a problem); 2 a
-usage error. Everything the loop does arrives through `on_event`; this module
-only renders that stream.
+cap, an error or an exhausted chain (and `doctor` found a problem, and
+`resume` refused a damaged transcript); 2 a usage error. Everything the loop
+does arrives through `on_event`; this module only renders that stream.
 
 Wiring lives in `assemble` so a test can build the same session the command
-builds. Nothing here reads the environment: `forge.config` and
-`forge.security.env` do, and hand over values.
+builds: the permissions from the settings, the hook runner, the checkpoints,
+the transcript, and the execution backend chosen by `detect_backend`, which
+is recorded in the session's first audit entry whatever the outcome. The
+`Lord` tool always gets the host runner, because `python -m lord` cannot
+run inside WSL or Docker; `Bash` runs through the selected backend. Nothing
+here reads the environment: `forge.config` and `forge.security.env` do, and
+hand over values.
 """
 
 from __future__ import annotations
@@ -26,26 +36,38 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
+from lord.session import safe_sid
+
 from forge import __version__
 from forge.audit import Audit
 from forge.budget import Budget
-from forge.config import Settings, config_problems, load
-from forge.exec import HostRunner, ShellRegistry
+from forge.checkpoint import CheckpointError, Checkpoints, CheckpointsUnavailable
+from forge.config import BACKENDS, AUTONOMY_LEVELS, Settings, config_problems, load
+from forge.exec import BackendUnavailable, DockerRunner, HostRunner, Runner, ShellRegistry, WslRunner, detect_backend
+from forge.exec.executor import as_executor
+from forge.exec.sandbox import WSL_NETWORK_NOTE, wsl_distros
+from forge.hooks import HookRunner
 from forge.loop import Loop, Outcome
 from forge.net.scrub import Scrubber
+from forge.perms import MODES, Permissions
 from forge.providers import Registry, RegistryError, load_registry
 from forge.router import Router
 from forge.security import env as security_env
 from forge.tools import TodoStore, ToolContext, default_registry
+from forge.transcript import Resumed, resume
 
 PROG = "forge"
 OUTPUT_FORMATS = ("text", "json")
+COMMANDS = ("doctor", "resume", "undo", "checkpoints")
 EXIT_OK, EXIT_STOPPED, EXIT_USAGE = 0, 1, 2
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 #: Variables the core treats as control signals in a hook process. A child
 #: `python -m lord` must never inherit them from whatever launched forge:
 #: `LORD_HOOK_ACTIVE` silences the evidence recorder the `Lord` tool exists for.
 CORE_SIGNALS = ("LORD_HOOK_ACTIVE", "LORD_HOOKS_DISABLED", "LORD_SESSION_ID")
+#: The image a Docker backend runs commands in. `forge.toml` has no key for
+#: it yet (wave A's `[exec]` carries `backend` only); stated here, not hidden.
+DEFAULT_DOCKER_IMAGE = "python:3.12-slim"
 
 
 class UsageError(Exception):
@@ -57,6 +79,15 @@ class UsageError(Exception):
 def new_sid() -> str:
     """A session id for one run, safe for `lord.session.safe_sid` as is."""
     return f"forge-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+
+def check_sid(sid: str) -> str:
+    """`sid` when the core would store it under exactly that name, else a
+    `UsageError`: the engine's transcript, audit log and the core's evidence
+    directory must agree on one spelling."""
+    if not sid or not sid.strip() or safe_sid(sid) != sid:
+        raise UsageError(f"session id {sid!r} is not valid: use letters, digits, '.', '_' and '-' only, at most 64 characters")
+    return sid
 
 
 def _is_local(deployment) -> bool:
@@ -99,6 +130,42 @@ def runner_env() -> dict[str, str]:
     return base
 
 
+def select_backend(settings: Settings, *, host: HostRunner, probe_runner: Runner | None = None) -> tuple[str, str, Runner]:
+    """(backend name, reason, the runner for `Bash`). Raises
+    `BackendUnavailable` for an explicit backend that did not answer."""
+    name, reason = detect_backend(settings.exec_backend, runner=probe_runner or host, cwd=settings.root)
+    if name == "wsl":
+        distros, _ = wsl_distros(probe_runner or host, cwd=settings.root)
+        return name, reason, WslRunner(distros[0], host.env, host=host)
+    if name == "docker":
+        present, why = docker_image_present(probe_runner or host, DEFAULT_DOCKER_IMAGE, cwd=settings.root)
+        if present:
+            return name, reason, DockerRunner(DEFAULT_DOCKER_IMAGE, host.env, host=host, root=settings.root)
+        # The daemon answers but the image is absent. `docker run` would pull it
+        # from the network silently, which is exactly what must not happen, so
+        # an explicit request fails loudly and `auto` falls through.
+        detail = f"docker image {DEFAULT_DOCKER_IMAGE} is not present locally and forge never pulls ({why})"
+        if settings.exec_backend == "docker":
+            raise BackendUnavailable(detail)
+        distros, _ = wsl_distros(probe_runner or host, cwd=settings.root)
+        if distros:
+            return "wsl", f"{detail}; falling back to WSL distro {distros[0]}", WslRunner(distros[0], host.env, host=host)
+        return "host", f"{detail}; no WSL distro answered either, running on the host", host
+    return name, reason, host
+
+
+def docker_image_present(runner: Runner, image: str, *, cwd: Path, docker: str = "docker") -> tuple[bool, str]:
+    """Whether `image` already exists locally, without ever pulling it."""
+    try:
+        done = runner.run([docker, "image", "inspect", image, "--format", "{{.Id}}"], cwd=cwd, timeout=10)
+    except Exception as error:  # noqa: BLE001 - a probe must report, never raise
+        return False, f"{type(error).__name__}: {error}"
+    if done.exit_code == 0 and done.stdout.strip():
+        return True, done.stdout.strip()[:19]
+    first = (done.stderr or done.stdout).strip().splitlines()
+    return False, first[0] if first else f"exit {done.exit_code}"
+
+
 @dataclass(slots=True)
 class Session:
     settings: Settings
@@ -106,13 +173,23 @@ class Session:
     registry: Registry
     loop: Loop
     audit_path: Path
+    backend: str = "host"
+    backend_reason: str = ""
+    autonomy: str = ""              # effective: capped at A1 under the host backend (section 14)
+    transcript_path: Path | None = None
+    resumed: Resumed | None = None
+    checkpoints: Checkpoints | None = None
 
 
 def assemble(settings: Settings, *, model: str | None = None, sid: str | None = None,
-             key_for: Callable[[str], str] = security_env.api_key, registry: Registry | None = None) -> Session:
+             key_for: Callable[[str], str] = security_env.api_key, registry: Registry | None = None,
+             interactive: bool = False, ask: Callable[[str, list[str]], str] | None = None,
+             probe_runner: Runner | None = None) -> Session:
     """Everything a run needs, built from `Settings`. `registry` overrides the
-    loaded one (tests); `key_for` resolves credentials."""
-    sid = sid or new_sid()
+    loaded one (tests); `key_for` resolves credentials; `probe_runner`
+    answers the backend probes (tests script it). The first audit entry of
+    the session records the mode, the autonomy, the backend and why."""
+    sid = check_sid(sid) if sid else new_sid()
     base_registry = registry if registry is not None else load_registry(settings.providers_path)
     restricted = restrict_registry(base_registry, settings, model=model)
     state = settings.state_dir()
@@ -120,12 +197,37 @@ def assemble(settings: Settings, *, model: str | None = None, sid: str | None = 
     router = Router(restricted, budget=budget, state_path=state / "router.json")
     audit_path = state / "audit" / f"{sid}.jsonl"
     audit = Audit(audit_path)
+    host = HostRunner(runner_env())
+    try:
+        backend, reason, runner = select_backend(settings, host=host, probe_runner=probe_runner)
+    except BackendUnavailable as exc:
+        audit.append("error", sid=sid, turn=0, error_kind="backend_unavailable", requested=settings.exec_backend, message=str(exc))
+        raise
+    autonomy = settings.autonomy
+    if backend == "host" and autonomy == "A2":
+        autonomy = "A1"
+        reason += "; autonomy capped at A1 (A2 needs a sandbox)"
+    audit.append("decision", sid=sid, turn=0, action="session", mode=settings.mode, autonomy=autonomy, requested_autonomy=settings.autonomy,
+                 backend=backend, requested_backend=settings.exec_backend, reason=reason, hooks=len(settings.hooks), rules=len(settings.rules),
+                 interactive=interactive)
     tools = default_registry()
-    ctx = ToolContext(root=settings.root, sid=sid, audit=audit, runner=HostRunner(runner_env()), todo=TodoStore(),
-                      shells=ShellRegistry(), interactive=False)
+    ctx = ToolContext(root=settings.root, sid=sid, audit=audit, runner=runner, todo=TodoStore(), shells=ShellRegistry(),
+                      interactive=interactive, ask=ask, host_runner=host)
+    perms = Permissions(mode=settings.mode, autonomy=autonomy, rules=list(settings.rules), interactive=interactive, root=settings.root)
+    hooks = HookRunner(settings.hooks, host, audit, root=settings.root)
+    checkpoints = Checkpoints(settings.root, runner=host)
+    transcript_path = state / "sessions" / f"{sid}.jsonl"
+    resumed = resume(transcript_path)
+    # The core's verification steps name this process's own Python, a host path
+    # that does not exist inside a container or a WSL distro; tell the executor
+    # what the sandbox calls it so the stop gate runs the tests where the code ran.
+    interpreter = {"docker": "python", "wsl": "python3"}.get(backend)
     loop = Loop(root=settings.root, sid=sid, registry=restricted, router=router, budget=budget, audit=audit, tools=tools,
-                ctx=ctx, role=settings.role, scrubber=build_scrubber(settings.root), key_for=key_for)
-    return Session(settings=settings, sid=sid, registry=restricted, loop=loop, audit_path=audit_path)
+                ctx=ctx, role=settings.role, scrubber=build_scrubber(settings.root), key_for=key_for,
+                perms=perms, hooks=hooks, checkpoints=checkpoints, transcript=resumed.transcript,
+                executor=as_executor(ctx.runner, interpreter=interpreter))
+    return Session(settings=settings, sid=sid, registry=restricted, loop=loop, audit_path=audit_path, backend=backend,
+                   backend_reason=reason, autonomy=autonomy, transcript_path=transcript_path, resumed=resumed, checkpoints=checkpoints)
 
 
 # --- rendering ------------------------------------------------------------------------
@@ -160,8 +262,15 @@ class TextRenderer:
             args = "malformed: " + payload["message"] if payload.get("malformed") else json.dumps(payload["arguments"], sort_keys=True)
             self._note(f"[tool] {payload['name']} {args}")
         elif kind == "tool_result":
-            status = "ok" if payload["ok"] else "failed"
+            status = "denied" if payload.get("denied") else ("ok" if payload["ok"] else "failed")
             self._note(f"[result] {payload['name']} {status}, {len(payload['text'])} chars" + self._preview(payload["text"]))
+        elif kind == "decision":
+            who = payload.get("name") or payload.get("stage", "")
+            self._note(f"[decision] {who} {payload['verdict']}: {payload['reason']} (rule: {payload['rule']})")
+        elif kind == "system":
+            self._note(f"[system] {payload['text']}")
+        elif kind == "checkpoint":
+            self._note(f"[checkpoint] {payload['commit'][:12]} {payload['label']}")
         elif kind == "usage":
             self._note(f"[usage] {payload['ref']} in={payload['input_tokens']} out={payload['output_tokens']} "
                        f"cached={payload['cached_input_tokens']} cost=${payload['cost_usd']:.6f} total=${payload['total_usd']:.6f}")
@@ -192,30 +301,136 @@ def outcome_json(outcome: Outcome, session: Session) -> dict[str, Any]:
         "detail": outcome.detail,
         "session_id": session.sid,
         "audit": str(session.audit_path),
+        "transcript": str(session.transcript_path) if session.transcript_path else "",
         "role": session.settings.role,
+        "mode": session.settings.mode,
+        "autonomy": session.autonomy,
+        "backend": session.backend,
     }
 
 
 # --- commands -------------------------------------------------------------------------
 
-def run_prompt(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
-    settings = load(args.root).with_overrides(turns=args.max_turns, usd=args.max_budget_usd, wall_seconds=args.max_seconds,
-                                              requests=args.max_requests, role=args.role)
+def _settings(args: argparse.Namespace) -> Settings:
+    return load(args.root).with_overrides(turns=args.max_turns, usd=args.max_budget_usd, wall_seconds=args.max_seconds,
+                                          requests=args.max_requests, role=args.role, mode=args.permission_mode,
+                                          autonomy=args.autonomy, exec_backend=args.backend)
+
+
+def _assemble(settings: Settings, args: argparse.Namespace, *, sid: str | None) -> Session:
     try:
-        session = assemble(settings, model=args.model)
+        return assemble(settings, model=args.model, sid=sid)
     except RegistryError as exc:
+        raise UsageError(str(exc)) from None
+    except BackendUnavailable as exc:
         raise UsageError(str(exc)) from None
     except (OSError, ValueError) as exc:
         raise UsageError(f"providers registry: {exc}") from None
-    on_event = TextRenderer(out, err) if args.output_format == "text" else (lambda kind, payload: None)
-    outcome = session.loop.run(args.prompt, on_event=on_event)
+
+
+def _render_outcome(args: argparse.Namespace, session: Session, outcome: Outcome, out: TextIO) -> int:
     if args.output_format == "json":
         out.write(json.dumps(outcome_json(outcome, session), sort_keys=True) + "\n")
         out.flush()
     return EXIT_OK if outcome.stop_reason == "end_turn" else EXIT_STOPPED
 
 
-def doctor_lines(root: Path) -> tuple[list[str], int]:
+def run_prompt(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    settings = _settings(args)
+    session = _assemble(settings, args, sid=args.session_id)
+    if session.resumed is not None and session.resumed.entries:
+        raise UsageError(f"session {session.sid} already has a transcript; use `resume {session.sid}` or another --session-id")
+    on_event = TextRenderer(out, err) if args.output_format == "text" else (lambda kind, payload: None)
+    if args.output_format == "text":
+        err.write(f"[session] {session.sid} mode={settings.mode} autonomy={session.autonomy} backend={session.backend}\n")
+        err.flush()
+    outcome = session.loop.run(args.prompt, on_event=on_event)
+    return _render_outcome(args, session, outcome, out)
+
+
+def run_resume(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    """Continue a session from its transcript's last complete entry. A
+    tampered transcript or audit log is refused, never replayed."""
+    if not args.argument:
+        raise UsageError("resume needs the session id: forge resume <sid>")
+    sid = check_sid(args.argument)
+    settings = _settings(args)
+    audit_path = settings.state_dir() / "audit" / f"{sid}.jsonl"
+    intact, broken = Audit(audit_path).verify()
+    if not intact:
+        err.write(f"{PROG}: the audit log of {sid} is broken at seq {broken} ({audit_path}); refusing to resume a tampered session\n")
+        err.flush()
+        return EXIT_STOPPED
+    session = _assemble(settings, args, sid=sid)
+    resumed = session.resumed
+    assert resumed is not None
+    if resumed.broken:
+        err.write(f"{PROG}: the transcript of {sid} is broken at seq {resumed.broken} ({session.transcript_path}); refusing to resume a tampered session\n")
+        err.flush()
+        return EXIT_STOPPED
+    if not resumed.entries:
+        raise UsageError(f"no transcript for session {sid} at {session.transcript_path}")
+    if args.output_format == "text":
+        err.write(f"[resume] {sid}: {resumed.entries} entries, {len(resumed.messages)} messages"
+                  + (f", {resumed.torn} torn line(s) skipped" if resumed.torn else "") + "\n")
+        err.flush()
+    on_event = TextRenderer(out, err) if args.output_format == "text" else (lambda kind, payload: None)
+    outcome = session.loop.run(args.prompt or "", on_event=on_event, messages=resumed.messages)
+    return _render_outcome(args, session, outcome, out)
+
+
+def _checkpoints(root: Path) -> Checkpoints:
+    return Checkpoints(root, runner=HostRunner(runner_env()))
+
+
+def run_checkpoints(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    try:
+        listed = _checkpoints(args.root).list()
+    except CheckpointsUnavailable as exc:
+        err.write(f"{PROG}: {exc}\n")
+        return EXIT_STOPPED
+    if not listed:
+        out.write("no checkpoints yet\n")
+        return EXIT_OK
+    for n, (commit, at, label) in enumerate(listed, 1):
+        out.write(f"{n:3} {commit[:12]} {at} {label}\n")
+    out.flush()
+    return EXIT_OK
+
+
+def run_undo(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    """Restore the n-th newest checkpoint (default the newest, which the
+    loop took before the last write batch or after the last successful
+    command). The state before the restore is itself snapshotted first."""
+    try:
+        n = int(args.argument) if args.argument else 1
+    except ValueError:
+        raise UsageError(f"undo takes a checkpoint number, not {args.argument!r}") from None
+    if n < 1:
+        raise UsageError("undo takes a checkpoint number from 1 (the newest)")
+    cps = _checkpoints(args.root)
+    try:
+        listed = cps.list()
+        if not listed:
+            err.write(f"{PROG}: no checkpoints to restore\n")
+            return EXIT_STOPPED
+        if n > len(listed):
+            raise UsageError(f"only {len(listed)} checkpoint(s) exist; see `{PROG} checkpoints`")
+        commit, at, label = listed[n - 1]
+        changed = cps.restore(commit)
+    except CheckpointsUnavailable as exc:
+        err.write(f"{PROG}: {exc}\n")
+        return EXIT_STOPPED
+    except CheckpointError as exc:
+        err.write(f"{PROG}: {exc}\n")
+        return EXIT_STOPPED
+    out.write(f"restored {commit[:12]} ({at}, {label})\n")
+    out.write("".join(f"  {path}\n" for path in changed) if changed else "  nothing changed: the work tree already matched\n")
+    out.flush()
+    return EXIT_OK
+
+
+def doctor_lines(root: Path, *, probe_runner: Runner | None = None) -> tuple[list[str], int]:
     """The diagnostic report and its exit code. Prints no credential value:
     presence and source only."""
     lines: list[str] = [f"forge {__version__} doctor", f"root: {root}"]
@@ -233,6 +448,28 @@ def doctor_lines(root: Path) -> tuple[list[str], int]:
     lines.append(f"config: role={settings.role} autonomy={settings.autonomy} local_only={settings.local_only} "
                  f"caps: turns={settings.caps.turns} usd={settings.caps.usd} wall_seconds={settings.caps.wall_seconds} "
                  f"requests={settings.caps.requests or 'uncapped'}")
+    lines.append(f"mode: {settings.mode}")
+    host = HostRunner(runner_env())
+    try:
+        backend, reason = detect_backend(settings.exec_backend, runner=probe_runner or host, cwd=root)
+        effective = "A1" if backend == "host" and settings.autonomy == "A2" else settings.autonomy
+        lines.append(f"backend: {backend} (requested {settings.exec_backend}; {reason})")
+        lines.append(f"autonomy: {effective}" + (f" (configured {settings.autonomy}, capped under the host backend)" if effective != settings.autonomy else ""))
+        if backend == "wsl":
+            lines.append(f"backend note: {WSL_NETWORK_NOTE}")
+    except BackendUnavailable as exc:
+        lines.append(f"backend: NOT available: {exc}")
+        problems += 1
+    lines.append(f"hooks: {len(settings.hooks)} configured" + "".join(f"\n  {h.event}: {h.name}" + (f" (tools {', '.join(h.tools)})" if h.tools else "") for h in settings.hooks))
+    lines.append(f"rules: {len(settings.rules)} configured" + "".join(f"\n  {r.tool}: {r.verdict}" + (f" match {r.match}" if r.match else "") for r in settings.rules))
+    try:
+        lines.append(f"checkpoints: available ({Checkpoints(root, runner=host).git_version()})")
+    except CheckpointsUnavailable as exc:
+        lines.append(f"checkpoints: UNAVAILABLE ({exc})")
+        problems += 1
+    except CheckpointError as exc:
+        lines.append(f"checkpoints: UNAVAILABLE ({exc})")
+        problems += 1
     try:
         registry = load_registry(settings.providers_path)
     except (OSError, ValueError) as exc:
@@ -284,8 +521,11 @@ class _Parser(argparse.ArgumentParser):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog=PROG, description="forge: the LORD engine, headless.", add_help=True)
-    parser.add_argument("command", nargs="?", choices=["doctor"], help="doctor: report credentials, deployments and config")
-    parser.add_argument("-p", "--prompt", help="run this prompt headless and exit")
+    parser.add_argument("command", nargs="?", choices=COMMANDS,
+                        help="doctor: report credentials, deployments and config; resume <sid>: continue a session; "
+                             "undo [n]: restore the n-th newest checkpoint; checkpoints: list them")
+    parser.add_argument("argument", nargs="?", help="the session id for resume, the checkpoint number for undo")
+    parser.add_argument("-p", "--prompt", help="run this prompt headless and exit (with resume: a follow-up message)")
     parser.add_argument("--output-format", choices=OUTPUT_FORMATS, default="text")
     parser.add_argument("--model", help="pin the active role to one deployment, as provider:model_key")
     parser.add_argument("--role", help="the role chain to use (default from config, usually coder)")
@@ -294,6 +534,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-seconds", type=int)
     parser.add_argument("--max-requests", type=int,
                         help="stop after this many model requests; a request the provider rejects counts too")
+    parser.add_argument("--permission-mode", choices=MODES, default=None, help="plan, default, acceptEdits or auto (section 12)")
+    parser.add_argument("--autonomy", choices=AUTONOMY_LEVELS, default=None, help="A0, A1 or A2; capped at A1 under the host backend")
+    parser.add_argument("--backend", choices=BACKENDS, default=None, help="auto, host, wsl or docker (section 14)")
+    parser.add_argument("--session-id", default=None, help="the session id to run under (default: a fresh forge-... id)")
     parser.add_argument("--root", type=Path, default=None, help="workspace root (default: the current directory)")
     parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
     return parser
@@ -321,10 +565,20 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None, err: TextI
             if args.prompt is not None:
                 raise UsageError("doctor takes no prompt")
             return run_doctor(args, out, err)
+        if args.command == "resume":
+            return run_resume(args, out, err)
+        if args.command == "undo":
+            return run_undo(args, out, err)
+        if args.command == "checkpoints":
+            return run_checkpoints(args, out, err)
+        if args.argument is not None:
+            raise UsageError(f"unexpected argument {args.argument!r}")
         if args.prompt is None:
-            raise UsageError("nothing to do: pass -p \"<prompt>\" or the doctor command")
+            raise UsageError("nothing to do: pass -p \"<prompt>\" or one of: " + ", ".join(COMMANDS))
         if not args.prompt.strip():
             raise UsageError("the prompt is empty")
+        if args.session_id is not None:
+            check_sid(args.session_id)
         return run_prompt(args, out, err)
     except UsageError as exc:
         err.write(f"{PROG}: {exc}\n")

@@ -99,7 +99,39 @@ class Scrubber:
         # Longest first so a secret that contains another is redacted whole.
         self._literals: list[tuple[str, str]] = sorted(literals.items(), key=lambda kv: -len(kv[0]))
 
-    def scrub(self, text: str) -> tuple[str, ScrubReport]:
+    def scrub(self, text: str, *, allow: Iterable[str] = ()) -> tuple[str, ScrubReport]:
+        """Redact credentials in `text`.
+
+        `allow` names values that must survive the pattern and entropy passes:
+        opaque metadata the provider itself gave us and expects back unchanged
+        (a thinking model's reasoning signature is a 144-character high-entropy
+        string, indistinguishable from a key by shape). Found live 2026-10-08:
+        the scrubber was redacting the provider's own signature and the provider
+        then refused the follow-up. Allowed values are still subject to the
+        literal pass, so a real secret that somehow appears in metadata is
+        redacted regardless.
+        """
+        # An allowed value that contains a known secret is not shielded: the
+        # literal pass must always win.
+        protected = sorted(
+            {a for a in allow if a and len(a) >= 8 and not any(secret in a for secret, _ in self._literals)},
+            key=len, reverse=True,
+        )
+        if not protected:
+            return self._scrub(text)
+        placeholders: dict[str, str] = {}
+        shielded = text
+        for n, value in enumerate(protected):
+            if value in shielded:
+                token = f"\x00ALLOW{n}\x00"     # short, no digits-and-letters run long enough to trip entropy
+                placeholders[token] = value
+                shielded = shielded.replace(value, token)
+        cleaned, report = self._scrub(shielded)
+        for token, value in placeholders.items():
+            cleaned = cleaned.replace(token, value)
+        return cleaned, report
+
+    def _scrub(self, text: str) -> tuple[str, ScrubReport]:
         """`text` with every credential replaced, and what was replaced."""
         count = 0
         kinds: list[str] = []

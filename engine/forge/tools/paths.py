@@ -10,16 +10,32 @@ name one file (`name.` and `name`), name a device instead of a file (`NUL`),
 or name a stream inside a file (`file.txt:hidden`). They apply on every
 platform so the behaviour is deterministic and testable everywhere.
 
-Permission modes and the sandbox are E2; this module only answers "is this
-inside the workspace".
+`credential_match` is the second half of the plan's path policy (section
+10.1, control 2): the file names and directories that hold credentials by
+convention. `Permissions.decide` refuses a file tool aimed at one unless an
+explicit allow rule names it, and `Glob` and `Grep` leave them out of their
+results. The match is on path components, case-insensitively, because
+Windows is.
 """
 
 from __future__ import annotations
 
 import re
+from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Sequence
 
 from lord.paths import is_within, to_rel_posix
+
+#: File names that hold credentials by convention, matched on the last
+#: component alone. `.env.*` covers `.env.local` and also `.env.example`:
+#: a template is refused too, and an allow rule lifts it.
+CREDENTIAL_NAME_GLOBS: tuple[str, ...] = (
+    ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "*.keystore", "credentials",
+    ".npmrc", ".pypirc", ".netrc", ".git-credentials",
+)
+#: Directories whose every entry is credential-shaped, as consecutive components.
+CREDENTIAL_DIRS: tuple[tuple[str, ...], ...] = ((".ssh",), (".aws",), (".gnupg",), (".config", "forge"))
 
 RESERVED_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
@@ -84,3 +100,21 @@ def relative(root: Path, real: Path) -> str:
     """Workspace-relative POSIX form of a contained path ('.' for the root)."""
     rel = to_rel_posix(real, root)
     return rel or "."
+
+
+def credential_match(parts: Sequence[str]) -> str:
+    """The entry of the credential deny list that the path components
+    `parts` hit (`".aws/"` for a directory, `".env"` for a name), or "" when
+    none does. Pass workspace-relative components for a path inside the
+    workspace, so a workspace that itself lives under such a directory is
+    not refused wholesale."""
+    lowered = [part.lower() for part in parts]
+    for dirs in CREDENTIAL_DIRS:
+        for i in range(len(lowered) - len(dirs) + 1):
+            if tuple(lowered[i:i + len(dirs)]) == dirs:
+                return "/".join(dirs) + "/"
+    if lowered:
+        for glob in CREDENTIAL_NAME_GLOBS:
+            if fnmatchcase(lowered[-1], glob):
+                return glob
+    return ""
