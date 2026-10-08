@@ -1,0 +1,333 @@
+"""`forge`: the headless command-line interface.
+
+    python -m forge.cli -p "<prompt>" [--output-format text|json] [--model REF] [--role ROLE]
+                        [--max-turns N] [--max-budget-usd X] [--max-seconds N] [--root PATH]
+    python -m forge.cli doctor [--root PATH]
+
+Exit codes: 0 the run ended with the model's answer; 1 the run stopped for a
+cap, an error or an exhausted chain (and `doctor` found a problem); 2 a
+usage error. Everything the loop does arrives through `on_event`; this module
+only renders that stream.
+
+Wiring lives in `assemble` so a test can build the same session the command
+builds. Nothing here reads the environment: `forge.config` and
+`forge.security.env` do, and hand over values.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import secrets
+import sys
+import time
+import urllib.parse
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, TextIO
+
+from forge import __version__
+from forge.audit import Audit
+from forge.budget import Budget
+from forge.config import Settings, config_problems, load
+from forge.exec import HostRunner, ShellRegistry
+from forge.loop import Loop, Outcome
+from forge.net.scrub import Scrubber
+from forge.providers import Registry, RegistryError, load_registry
+from forge.router import Router
+from forge.security import env as security_env
+from forge.tools import TodoStore, ToolContext, default_registry
+
+PROG = "forge"
+OUTPUT_FORMATS = ("text", "json")
+EXIT_OK, EXIT_STOPPED, EXIT_USAGE = 0, 1, 2
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+#: Variables the core treats as control signals in a hook process. A child
+#: `python -m lord` must never inherit them from whatever launched forge:
+#: `LORD_HOOK_ACTIVE` silences the evidence recorder the `Lord` tool exists for.
+CORE_SIGNALS = ("LORD_HOOK_ACTIVE", "LORD_HOOKS_DISABLED", "LORD_SESSION_ID")
+
+
+class UsageError(Exception):
+    """A command line the user must fix; the message says how."""
+
+
+# --- assembly ---------------------------------------------------------------------------
+
+def new_sid() -> str:
+    """A session id for one run, safe for `lord.session.safe_sid` as is."""
+    return f"forge-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+
+def _is_local(deployment) -> bool:
+    host = urllib.parse.urlsplit(deployment.endpoint.base_url).hostname or ""
+    return host.lower() in LOCAL_HOSTS
+
+
+def restrict_registry(registry: Registry, settings: Settings, *, model: str | None = None) -> Registry:
+    """`registry` with the settings' role overrides merged over its chains,
+    the `--model` pin applied to the active role, and non-local deployments
+    removed from every chain when `local_only` is set. Raises `RegistryError`
+    naming an unknown deployment."""
+    deployments = {ref: registry.deployment(ref) for ref in registry.refs()}
+    roles = {role: [d.ref() for d in registry.chain(role)] for role in registry.roles()}
+    for role, refs in settings.roles.items():
+        for ref in refs:
+            registry.deployment(ref)   # RegistryError for an unknown ref
+        roles[role] = list(refs)
+    if model:
+        registry.deployment(model)
+        roles[settings.role] = [model]
+    if settings.local_only:
+        roles = {role: [ref for ref in refs if _is_local(deployments[ref])] for role, refs in roles.items()}
+    return Registry(deployments, roles, registry.path)
+
+
+def build_scrubber(root: Path) -> Scrubber:
+    """The scrubber for one run: every credential-shaped value the process
+    can see, plus the values of a workspace `.env`, labelled by source."""
+    dotenv = [v for v in security_env.file_keys(root / ".env").values() if len(v.strip()) >= security_env.MIN_SECRET_LENGTH]
+    secrets_seen = security_env.secret_values(extra=dotenv)
+    dotenv_set = {v.strip() for v in dotenv}
+    return Scrubber([("dotenv" if value in dotenv_set else "credential", value) for value in secrets_seen])
+
+
+def runner_env() -> dict[str, str]:
+    base = security_env.child_env()
+    for name in CORE_SIGNALS:
+        base.pop(name, None)
+    return base
+
+
+@dataclass(slots=True)
+class Session:
+    settings: Settings
+    sid: str
+    registry: Registry
+    loop: Loop
+    audit_path: Path
+
+
+def assemble(settings: Settings, *, model: str | None = None, sid: str | None = None,
+             key_for: Callable[[str], str] = security_env.api_key, registry: Registry | None = None) -> Session:
+    """Everything a run needs, built from `Settings`. `registry` overrides the
+    loaded one (tests); `key_for` resolves credentials."""
+    sid = sid or new_sid()
+    base_registry = registry if registry is not None else load_registry(settings.providers_path)
+    restricted = restrict_registry(base_registry, settings, model=model)
+    state = settings.state_dir()
+    budget = Budget(settings.caps, ledger_path=state / "ledger.jsonl")
+    router = Router(restricted, budget=budget, state_path=state / "router.json")
+    audit_path = state / "audit" / f"{sid}.jsonl"
+    audit = Audit(audit_path)
+    tools = default_registry()
+    ctx = ToolContext(root=settings.root, sid=sid, audit=audit, runner=HostRunner(runner_env()), todo=TodoStore(),
+                      shells=ShellRegistry(), interactive=False)
+    loop = Loop(root=settings.root, sid=sid, registry=restricted, router=router, budget=budget, audit=audit, tools=tools,
+                ctx=ctx, role=settings.role, scrubber=build_scrubber(settings.root), key_for=key_for)
+    return Session(settings=settings, sid=sid, registry=restricted, loop=loop, audit_path=audit_path)
+
+
+# --- rendering ------------------------------------------------------------------------
+
+class TextRenderer:
+    """Streams assistant text to `out`; everything else, one line each, to `err`."""
+
+    def __init__(self, out: TextIO, err: TextIO) -> None:
+        self.out = out
+        self.err = err
+        self._open_line = False
+
+    def _note(self, line: str) -> None:
+        if self._open_line:
+            self.out.write("\n")
+            self.out.flush()
+            self._open_line = False
+        self.err.write(line + "\n")
+        self.err.flush()
+
+    def __call__(self, kind: str, payload: dict[str, Any]) -> None:
+        if kind == "text":
+            self.out.write(payload["text"])
+            self.out.flush()
+            self._open_line = True
+        elif kind == "turn":
+            self._note(f"[turn {payload['turn']}]")
+        elif kind == "model":
+            self._note(f"[model] {payload['ref']} (candidate {payload['attempt']} of {payload['candidates']}, "
+                       f"about {payload['prompt_tokens']} prompt tokens)")
+        elif kind == "tool_call":
+            args = "malformed: " + payload["message"] if payload.get("malformed") else json.dumps(payload["arguments"], sort_keys=True)
+            self._note(f"[tool] {payload['name']} {args}")
+        elif kind == "tool_result":
+            status = "ok" if payload["ok"] else "failed"
+            self._note(f"[result] {payload['name']} {status}, {len(payload['text'])} chars" + self._preview(payload["text"]))
+        elif kind == "usage":
+            self._note(f"[usage] {payload['ref']} in={payload['input_tokens']} out={payload['output_tokens']} "
+                       f"cached={payload['cached_input_tokens']} cost=${payload['cost_usd']:.6f} total=${payload['total_usd']:.6f}")
+        elif kind == "retry":
+            self._note(f"[retry] {payload['ref']} failed ({payload['error_kind']}); trying {payload['next'] or 'nothing'}")
+        elif kind == "error":
+            self._note(f"[error] {payload.get('error_kind', '')}: {payload.get('message', '')}")
+        elif kind == "stop":
+            self._note(f"[stop] {payload['reason']} after {payload['turns']} turn(s), ${payload['cost_usd']:.6f}"
+                       + (f"; cap: {payload['cap']}" if payload.get("cap") else "")
+                       + (f"; {payload['message']}" if payload.get("message") and payload["reason"] != "end_turn" else ""))
+
+    @staticmethod
+    def _preview(text: str, limit: int = 160) -> str:
+        first = text.strip().split("\n", 1)[0]
+        return f": {first[:limit]}" if first else ""
+
+
+def outcome_json(outcome: Outcome, session: Session) -> dict[str, Any]:
+    return {
+        "type": "result",
+        "stop_reason": outcome.stop_reason,
+        "result": outcome.text(),
+        "turns": outcome.turns,
+        "cost_usd": round(outcome.cost_usd, 8),
+        "usage": {"input_tokens": outcome.usage.input_tokens, "output_tokens": outcome.usage.output_tokens,
+                  "cached_input_tokens": outcome.usage.cached_input_tokens},
+        "detail": outcome.detail,
+        "session_id": session.sid,
+        "audit": str(session.audit_path),
+        "role": session.settings.role,
+    }
+
+
+# --- commands -------------------------------------------------------------------------
+
+def run_prompt(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    settings = load(args.root).with_overrides(turns=args.max_turns, usd=args.max_budget_usd, wall_seconds=args.max_seconds,
+                                              role=args.role)
+    try:
+        session = assemble(settings, model=args.model)
+    except RegistryError as exc:
+        raise UsageError(str(exc)) from None
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"providers registry: {exc}") from None
+    on_event = TextRenderer(out, err) if args.output_format == "text" else (lambda kind, payload: None)
+    outcome = session.loop.run(args.prompt, on_event=on_event)
+    if args.output_format == "json":
+        out.write(json.dumps(outcome_json(outcome, session), sort_keys=True) + "\n")
+        out.flush()
+    return EXIT_OK if outcome.stop_reason == "end_turn" else EXIT_STOPPED
+
+
+def doctor_lines(root: Path) -> tuple[list[str], int]:
+    """The diagnostic report and its exit code. Prints no credential value:
+    presence and source only."""
+    lines: list[str] = [f"forge {__version__} doctor", f"root: {root}"]
+    problems = 0
+    try:
+        import lord  # noqa: F401  (the core, imported as a library)
+        lines.append(f"core: importable ({getattr(lord, '__version__', 'version unknown')}, {Path(lord.__file__).parent})")
+    except ImportError as exc:
+        lines.append(f"core: NOT importable ({exc})")
+        problems += 1
+    settings = load(root)
+    for problem in config_problems(root):
+        lines.append(f"config: {problem}")
+        problems += 1
+    lines.append(f"config: role={settings.role} autonomy={settings.autonomy} local_only={settings.local_only} "
+                 f"caps: turns={settings.caps.turns} usd={settings.caps.usd} wall_seconds={settings.caps.wall_seconds}")
+    try:
+        registry = load_registry(settings.providers_path)
+    except (OSError, ValueError) as exc:
+        lines.append(f"providers: NOT loadable: {exc}")
+        return lines, EXIT_STOPPED
+    lines.append(f"providers: {registry.path}")
+    variables = sorted({registry.deployment(ref).endpoint.api_key_env for ref in registry.refs()} - {""})
+    status = {s.variable: s for s in security_env.describe(variables)}
+    for variable in variables:
+        s = status[variable]
+        lines.append(f"credential {variable}: {'configured (' + s.source + ')' if s.present else 'missing'}")
+    lines.append(f"key file: {security_env.key_file()}")
+    usable = 0
+    for ref in registry.refs():
+        dep = registry.deployment(ref)
+        variable = dep.endpoint.api_key_env
+        ok = not variable or status[variable].present
+        usable += ok
+        reason = "no key needed" if not variable else ("key configured" if ok else f"{variable} missing")
+        lines.append(f"deployment {ref}: {'usable' if ok else 'unusable'} ({reason}; {dep.endpoint.base_url}; "
+                     f"context {dep.limits.context}, tools {'yes' if dep.supports_tools else 'no'})")
+    for role in registry.roles():
+        chain = [d.ref() for d in registry.chain(role)]
+        live = [ref for ref in chain if not registry.deployment(ref).endpoint.api_key_env
+                or status[registry.deployment(ref).endpoint.api_key_env].present]
+        lines.append(f"role {role}: {' -> '.join(chain)}" + ("" if live else "  (no usable deployment)"))
+        if role == settings.role and not live:
+            problems += 1
+    if usable == 0:
+        lines.append("no deployment is usable: configure a credential or a local provider")
+    lines.append(f"state: {settings.state_dir()}")
+    lines.append("problems: " + (str(problems) if problems else "none"))
+    return lines, EXIT_STOPPED if problems else EXIT_OK
+
+
+def run_doctor(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    lines, code = doctor_lines(args.root)
+    out.write("\n".join(lines) + "\n")
+    out.flush()
+    return code
+
+
+# --- entry point ------------------------------------------------------------------------
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:  # type: ignore[override]
+        raise UsageError(message)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = _Parser(prog=PROG, description="forge: the LORD engine, headless.", add_help=True)
+    parser.add_argument("command", nargs="?", choices=["doctor"], help="doctor: report credentials, deployments and config")
+    parser.add_argument("-p", "--prompt", help="run this prompt headless and exit")
+    parser.add_argument("--output-format", choices=OUTPUT_FORMATS, default="text")
+    parser.add_argument("--model", help="pin the active role to one deployment, as provider:model_key")
+    parser.add_argument("--role", help="the role chain to use (default from config, usually coder)")
+    parser.add_argument("--max-turns", type=int)
+    parser.add_argument("--max-budget-usd", type=float)
+    parser.add_argument("--max-seconds", type=int)
+    parser.add_argument("--root", type=Path, default=None, help="workspace root (default: the current directory)")
+    parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
+    return parser
+
+
+def _positive(name: str, value: float | int | None) -> None:
+    if value is not None and value <= 0:
+        raise UsageError(f"{name} must be positive, got {value}")
+
+
+def main(argv: list[str] | None = None, *, out: TextIO | None = None, err: TextIO | None = None) -> int:
+    out = out if out is not None else sys.stdout
+    err = err if err is not None else sys.stderr
+    parser = build_parser()
+    try:
+        args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+        args.root = (args.root if args.root is not None else Path.cwd()).resolve()
+        if not args.root.is_dir():
+            raise UsageError(f"--root {args.root} is not a directory")
+        _positive("--max-turns", args.max_turns)
+        _positive("--max-budget-usd", args.max_budget_usd)
+        _positive("--max-seconds", args.max_seconds)
+        if args.command == "doctor":
+            if args.prompt is not None:
+                raise UsageError("doctor takes no prompt")
+            return run_doctor(args, out, err)
+        if args.prompt is None:
+            raise UsageError("nothing to do: pass -p \"<prompt>\" or the doctor command")
+        if not args.prompt.strip():
+            raise UsageError("the prompt is empty")
+        return run_prompt(args, out, err)
+    except UsageError as exc:
+        err.write(f"{PROG}: {exc}\n")
+        err.write(parser.format_usage())
+        err.flush()
+        return EXIT_USAGE
+    except security_env.MissingKey as exc:
+        err.write(f"{PROG}: {exc}\n")
+        err.flush()
+        return EXIT_STOPPED

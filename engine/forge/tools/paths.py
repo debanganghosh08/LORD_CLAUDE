@@ -1,0 +1,86 @@
+"""Workspace containment for every file tool (INTERFACES.md section 8).
+
+`contained` turns the path a model supplied into the real path it names and
+refuses anything that does not stay under the workspace root. Resolution
+(`Path.resolve`) follows symlinks, junctions and other reparse points and
+expands existing 8.3 short names, and `lord.paths.is_within` makes the
+decision. The lexical checks before resolution exist because Win32 rewrites
+some names before the filesystem sees them, so two spellings would otherwise
+name one file (`name.` and `name`), name a device instead of a file (`NUL`),
+or name a stream inside a file (`file.txt:hidden`). They apply on every
+platform so the behaviour is deterministic and testable everywhere.
+
+Permission modes and the sandbox are E2; this module only answers "is this
+inside the workspace".
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from lord.paths import is_within, to_rel_posix
+
+RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"COM{n}" for n in "123456789¹²³"}
+    | {f"LPT{n}" for n in "123456789¹²³"}
+)
+# A classic 8.3 short name (`PROGRA~1`, `DOCUME~1.TXT`): the long form is the
+# only spelling the engine accepts, so one file has one path.
+_SHORT_NAME_RE = re.compile(r"^[^.\s]{1,6}~[0-9]{1,2}(\.[^.\s]{1,3})?$")
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_SEPARATORS = re.compile(r"[\\/]+")
+
+
+class ContainmentError(ValueError):
+    """The supplied path is refused; the message says why."""
+
+
+def _lexical_checks(text: str) -> None:
+    if "\x00" in text:
+        raise ContainmentError("path contains a NUL byte")
+    if text.startswith(("\\\\", "//")):
+        raise ContainmentError("UNC and device-namespace paths (\\\\server, \\\\?\\, \\\\.\\) are refused")
+    body = text
+    if _DRIVE_RE.match(text):
+        if len(text) == 2 or text[2] not in "\\/":
+            raise ContainmentError(f"drive-relative path {text!r} is refused; use an absolute or workspace-relative path")
+        body = text[2:]
+    if ":" in body:
+        raise ContainmentError("alternate data streams and extra drive separators (':' beyond the drive) are refused")
+    for part in _SEPARATORS.split(body):
+        if part in ("", ".", ".."):
+            continue
+        if part != part.rstrip(". "):
+            raise ContainmentError(f"path component {part!r} ends with a dot or space, which Windows strips; use the real name")
+        if part.split(".", 1)[0].upper() in RESERVED_NAMES:
+            raise ContainmentError(f"path component {part!r} is a reserved device name")
+        if _SHORT_NAME_RE.match(part):
+            raise ContainmentError(f"path component {part!r} looks like an 8.3 short name; use the long name")
+
+
+def contained(root: Path, file_path: object) -> Path:
+    """The real path `file_path` names, which is inside `root`. Relative paths
+    are taken from `root`, never from the process working directory. Raises
+    `ContainmentError` for anything outside or any refused spelling."""
+    if not isinstance(file_path, str) or not file_path.strip():
+        raise ContainmentError("file_path must be a non-empty string")
+    text = file_path   # never trimmed: a trailing space is one of the spellings Windows rewrites
+    _lexical_checks(text)
+    root_real = Path(root).resolve()
+    given = Path(text)
+    candidate = given if given.is_absolute() or text[0] in "\\/" else root_real / given
+    try:
+        real = candidate.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ContainmentError(f"cannot resolve {file_path!r}: {exc}") from None
+    if not is_within(real, root_real):
+        raise ContainmentError(f"{file_path!r} resolves to {real}, outside the workspace root {root_real}")
+    return real
+
+
+def relative(root: Path, real: Path) -> str:
+    """Workspace-relative POSIX form of a contained path ('.' for the root)."""
+    rel = to_rel_posix(real, root)
+    return rel or "."

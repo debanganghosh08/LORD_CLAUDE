@@ -1,0 +1,121 @@
+# forge provider registry. This file is data: vendor names, model ids, prices
+# and limits live here and in test fixtures, never in code. Figures are copied
+# from docs/plans/lord-engine-plan.md section 4.3 and section 5 (snapshot of
+# 2026-10-07; they will rot). A limit of 0 means the provider does not publish
+# one. Prices are US dollars per million tokens. A cached-input price of 0 means
+# unpublished, and the budget then charges cached input at the input price.
+#
+# Where a figure was not in the plan (model ids, context of the GLM family,
+# max_output everywhere) the entry says so in `notes` and must be checked
+# against the provider's model list before first live use. A too-small context
+# or max_output only makes the router conservative; a too-large one overflows.
+
+[provider.deepseek]
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+wire = "openai-chat"
+trains_on_input = true
+notes = "Prices and the 1M context are CONFIRMED (plan 4.3). trains_on_input is the conservative reading of the provider's terms, not a verified fact. Cache hit price $0.003 per M applies to the flash tier."
+
+[provider.deepseek.model.flash]
+id = "deepseek-v4.1-flash"
+context = 1000000
+max_output = 8192
+tokens_per_minute = 0
+requests_per_day = 0
+input_per_million = 0.15
+output_per_million = 0.60
+cached_input_per_million = 0.003
+supports_tools = true
+notes = "V4.1-Flash: $0.15 in / $0.60 out, cache hit $0.003, 1M context (CONFIRMED). Model id and max_output UNVERIFIED. Benchmark score UNKNOWN; measure at gate G1 before trusting as coder."
+
+[provider.deepseek.model.pro]
+id = "deepseek-v4-pro"
+context = 1000000
+max_output = 8192
+tokens_per_minute = 0
+requests_per_day = 0
+input_per_million = 0.66
+output_per_million = 1.98
+cached_input_per_million = 0
+supports_tools = true
+notes = "V4 Pro: about $0.66 / $1.98 off-peak (CONFIRMED, approximate); peak price and cache price unpublished in the plan. Model id and max_output UNVERIFIED."
+
+[provider.zai]
+base_url = "https://api.z.ai/api/paas/v4"
+api_key_env = "ZAI_API_KEY"
+wire = "openai-chat"
+trains_on_input = false
+notes = "GLM family. Prices CONFIRMED (plan 4.3); context UNVERIFIED (set conservatively to 128K); trains_on_input UNVERIFIED, set to the paid-tier reading; the free tier may differ."
+
+[provider.zai.model."glm-5.3"]
+id = "glm-5.3"
+context = 131072
+max_output = 8192
+tokens_per_minute = 0
+requests_per_day = 0
+input_per_million = 1.40
+output_per_million = 4.40
+cached_input_per_million = 0
+supports_tools = true
+notes = "GLM-5.3: $1.40 / $4.40 (CONFIRMED); Vals 95.4%."
+
+[provider.zai.model."glm-5.3-flash"]
+id = "glm-5.3-flash"
+context = 131072
+max_output = 8192
+tokens_per_minute = 0
+requests_per_day = 0
+input_per_million = 0.15
+output_per_million = 0.50
+cached_input_per_million = 0
+supports_tools = true
+notes = "GLM-5.3-Flash: $0.15 / $0.50 (CONFIRMED); Vals 92.0%; the cheapest tier the plan trusts."
+
+[provider.zai.model."glm-4.7-flash"]
+id = "glm-4.7-flash"
+context = 131072
+max_output = 8192
+tokens_per_minute = 0
+requests_per_day = 0
+input_per_million = 0
+output_per_million = 0
+cached_input_per_million = 0
+supports_tools = true
+notes = "GLM-4.7-Flash: free on the provider (CONFIRMED). Free-tier rate limits unpublished in the plan."
+
+[provider.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+wire = "openai-chat"
+trains_on_input = false
+notes = "Aggregator: one key to many providers. Published limits (CONFIRMED): 20 requests per minute; 50 free-model requests per day under $10 lifetime credit, 1,000 per day at $10 or more. The free list changes and currently has no DeepSeek, Qwen or GLM, so no model is shipped here; add [provider.openrouter.model.<key>] entries with requests_per_day = 50 or 1000 to match the account. trains_on_input depends on the upstream provider chosen."
+
+[provider.local]
+base_url = "http://127.0.0.1:11434/v1"
+api_key_env = ""
+wire = "openai-chat"
+trains_on_input = false
+notes = "Local inference server on this machine; no key. Default context under 24 GB VRAM is 4K and silently breaks agents, so the server must be configured for 64K or more (plan 4.3). Not installed yet; pull a quantisation in E5."
+
+[provider.local.model."qwen3-coder"]
+id = "qwen3-coder:30b"
+context = 65536
+max_output = 8192
+tokens_per_minute = 0
+requests_per_day = 0
+input_per_million = 0
+output_per_million = 0
+cached_input_per_million = 0
+supports_tools = true
+notes = "Qwen3-Coder-30B-A3B with expert offload: about 12-25 tokens/s, slow prefill, 16-32K practical context (ESTIMATE). Fallback and summariser only."
+
+# Role chains, in fallback order (plan section 5 and 6.13). The router walks a
+# chain after filtering out deployments that cannot hold the prompt, lack tool
+# support when tools are required, or sit in a cooldown.
+[role]
+planner = ["deepseek:pro", "zai:glm-5.3"]
+critic = ["zai:glm-5.3", "deepseek:pro"]
+coder = ["zai:glm-5.3-flash", "deepseek:flash", "deepseek:pro"]
+summariser = ["zai:glm-4.7-flash", "deepseek:flash", "local:qwen3-coder"]
+small = ["zai:glm-4.7-flash", "deepseek:flash"]

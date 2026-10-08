@@ -24,6 +24,9 @@ SUBPROCESS_ALLOWED = ("exec/",)
 ENV_NAMES = ("os.environ", "os.getenv")
 ENV_ALLOWED = ("config.py", "security/env.py")
 STDLIB = set(sys.stdlib_module_names) | {"__future__"}
+#: The core. The engine calls it as a library; ADR 0004 enforces the one-way
+#: direction, and `tests/test_boundary.py` proves the core never imports back.
+CORE_PACKAGE = "lord"
 
 
 # --- scanner ---------------------------------------------------------------------------
@@ -97,9 +100,24 @@ def env_violations(package_root: Path) -> list[str]:
 
 
 def third_party_imports(package_root: Path) -> list[str]:
-    allowed = STDLIB | {package_root.name}
-    return [f"{package_root.name}/{rel}: imports {ref}" for rel, refs in scan(package_root).items()
-            for ref in sorted(refs) if "." not in ref and ref not in allowed]
+    """Imports of anything that is neither the standard library, the engine, nor
+    the core.
+
+    `lord` is allowed deliberately: the engine calls the core as a library and
+    ADR 0004 enforces that the dependency runs one way, with
+    `tests/test_boundary.py` proving the core never imports the engine. It is
+    named here rather than reached by accident.
+
+    The top-level package of a dotted reference is what counts. Checking only
+    dotless references would let `from httpx.client import Client` through,
+    which is the usual way a dependency actually arrives.
+    """
+    allowed = STDLIB | {package_root.name, CORE_PACKAGE}
+    offenders: list[str] = []
+    for rel, refs in scan(package_root).items():
+        for top in sorted({ref.split(".")[0] for ref in refs} - allowed):
+            offenders.append(f"{package_root.name}/{rel}: imports {top}")
+    return offenders
 
 
 # --- the real package ------------------------------------------------------------------
@@ -152,6 +170,13 @@ def _tree(root: Path, files: dict[str, str]) -> Path:
     (third_party_imports,
      {"net/transport.py": "import httpx\nimport json\nfrom forge import loop\nfrom . import scrub\n", "clean.py": "from __future__ import annotations\nimport sys\n"},
      ["forge/net/transport.py: imports httpx"]),
+    # A dependency usually arrives as a dotted import, which an earlier version
+    # of this rule skipped entirely. The core, by contrast, is allowed by name.
+    (third_party_imports,
+     {"tools/files.py": "from lord.paths import is_within\nfrom lord import session\nimport json\n",
+      "net/transport.py": "from httpx.client import Client\n",
+      "router.py": "import pydantic.v1\n"},
+     ["forge/net/transport.py: imports httpx", "forge/router.py: imports pydantic"]),
 ])
 def test_rule_turns_red_on_a_violating_tree(tmp_path: Path, rule, files, expected):
     assert rule(_tree(tmp_path, files)) == expected

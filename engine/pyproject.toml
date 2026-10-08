@@ -22,5 +22,11 @@ include = ["forge*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+# "." makes `forge` importable; ".." makes `lord` importable from the
+# development checkout, because the engine calls the core as a library and the
+# tests exercise that. Without the second entry the suite passes only when it
+# happens to be run from the repository root, which is how it silently broke
+# once. An installed deployment gets the core from the `lord-harness`
+# dependency instead and does not need either entry.
+pythonpath = [".", ".."]
 addopts = "-q"
