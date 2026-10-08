@@ -1,0 +1,26 @@
+[project]
+name = "lord-forge"
+version = "0.0.1"
+description = "forge: the LORD engine. Owns the model loop; LORD core is a library to it."
+requires-python = ">=3.11"
+# The engine talks to model APIs, but it does so with the standard library
+# only. Its sole dependency is the LORD core distribution (root pyproject).
+# Any third-party package needs a new ADR; see docs/plans/lord-engine-plan.md 6.3.
+dependencies = ["lord-harness"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+# `where` defaults to this directory (engine/). Only the `forge` package may
+# ship; `tests/` and anything else here must never land in the wheel.
+include = ["forge*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

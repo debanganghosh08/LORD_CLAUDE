@@ -15,6 +15,13 @@ Three small records:
   an unconfirmed material assumption; see `decision_state`.
 - per-conversation counters and caches used by the hooks.
 
+Scope: by default the state is workspace-wide (`.lord/session/`, one IDE
+conversation at a time). A session id scopes it to one conversation under
+`.lord/session/s/<sid>/` so concurrent agents share no evidence, task frame
+or gate. The id comes from the explicit `sid` argument, else the
+`LORD_SESSION_ID` environment variable (for a hook or CLI subprocess), else
+nothing; see `session_dir`.
+
 This is transient state. Durable engineering knowledge lives in
 `docs/state/` (Phase 7), never here.
 """
@@ -24,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time
 from datetime import date
@@ -33,12 +41,19 @@ from typing import Any
 from lord.paths import state_dir
 
 SESSION_DIR_NAME = "session"
+SCOPED_DIR_NAME = "s"
+SESSION_ID_ENV = "LORD_SESSION_ID"
+MAX_SESSION_ID_LENGTH = 64
+# Prefix for the digest a session id falls back to when it sanitises to nothing
+# usable. See safe_sid: the gate must keep working, never fail open.
+UNUSABLE_SID_PREFIX = "sid-"
 ACTIVITY_FILE = "activity.jsonl"
 HOOK_LOG_FILE = "hooks.log"
 TASK_FILE = "task.json"
 MAX_ACTIVITY_LINES = 1000
 KEEP_ACTIVITY_LINES = 500
 MAX_EVIDENCE_FILES = 60
+_SESSION_ID_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]")
 
 # Commands whose execution counts as investigation evidence.
 INVESTIGATION_COMMANDS = frozenset({
@@ -49,8 +64,43 @@ INVESTIGATION_COMMANDS = frozenset({
 TASK_LEVEL_COMMANDS = frozenset({"context", "brief", "reuse", "impact", "trace", "related", "duplicates"})
 
 
-def session_dir(root: Path, create: bool = True) -> Path:
+def resolve_sid(sid: str | None = None) -> str | None:
+    """The effective session id: the explicit argument, else `LORD_SESSION_ID`,
+    else None. An empty or whitespace-only value counts as unset. In-process
+    callers (engine threads) must pass `sid` explicitly: the environment
+    variable serves hook and CLI subprocesses only."""
+    value = sid if sid is not None else os.environ.get(SESSION_ID_ENV)
+    if value is None:
+        return None
+    value = str(value).strip()
+    return value or None
+
+
+def safe_sid(sid: str) -> str:
+    """`sid` as a single directory name that cannot leave `.lord/session/s/`:
+    anything outside `[A-Za-z0-9._-]` becomes `_`, and the result is capped at
+    `MAX_SESSION_ID_LENGTH`.
+
+    Never raises. A value that sanitises to nothing usable (empty, or dots only
+    such as `.` or `..`) falls back to a deterministic digest of the original,
+    so the same id always maps to the same directory. Raising here would be
+    worse than useless: `hooks.handle` turns an exception into the event's
+    permissive default, so a hostile `LORD_SESSION_ID` would silently disable
+    the pre-edit gate instead of merely isolating its state."""
+    cleaned = _SESSION_ID_UNSAFE_RE.sub("_", sid)[:MAX_SESSION_ID_LENGTH]
+    if not cleaned.strip("."):
+        digest = hashlib.sha256(sid.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        return f"{UNUSABLE_SID_PREFIX}{digest}"
+    return cleaned
+
+
+def session_dir(root: Path, create: bool = True, sid: str | None = None) -> Path:
+    """`.lord/session/` (no session id, exactly as before) or
+    `.lord/session/s/<sid>/` for a conversation-scoped session."""
     directory = state_dir(root, create=create) / SESSION_DIR_NAME
+    effective = resolve_sid(sid)
+    if effective is not None:
+        directory = directory / SCOPED_DIR_NAME / safe_sid(effective)
     if create:
         directory.mkdir(parents=True, exist_ok=True)
     return directory
@@ -61,12 +111,12 @@ def _append(path: Path, entry: dict[str, Any]) -> None:
         handle.write(json.dumps(entry, default=str) + "\n")
 
 
-def record(root: Path, command: str, target: str = "", extra: dict[str, Any] | None = None, files: list[str] | None = None) -> None:
+def record(root: Path, command: str, target: str = "", extra: dict[str, Any] | None = None, files: list[str] | None = None, sid: str | None = None) -> None:
     """Append one activity entry. `files` are the workspace files the command's
     output surfaced (definitions, callers, dependents): evidence that the model
     was shown facts about them. Never raises: session state is best-effort."""
     try:
-        path = session_dir(root) / ACTIVITY_FILE
+        path = session_dir(root, sid=sid) / ACTIVITY_FILE
         entry = {"t": time.time(), "command": command, "target": target.replace("\\", "/"), **(extra or {})}
         if files:
             entry["files"] = sorted({f.replace("\\", "/") for f in files})[:MAX_EVIDENCE_FILES]
@@ -85,9 +135,9 @@ def _trim(path: Path) -> None:
         path.write_text("\n".join(lines[-KEEP_ACTIVITY_LINES:]) + "\n", encoding="utf-8")
 
 
-def recent(root: Path, window_seconds: float, now: float | None = None) -> list[dict[str, Any]]:
+def recent(root: Path, window_seconds: float, now: float | None = None, sid: str | None = None) -> list[dict[str, Any]]:
     """Activity entries newer than `window_seconds`, oldest first."""
-    path = session_dir(root, create=False) / ACTIVITY_FILE
+    path = session_dir(root, create=False, sid=sid) / ACTIVITY_FILE
     if not path.is_file():
         return []
     cutoff = (now if now is not None else time.time()) - window_seconds
@@ -105,7 +155,7 @@ def recent(root: Path, window_seconds: float, now: float | None = None) -> list[
     return entries
 
 
-def evidence_for(root: Path, rel_path: str, symbol_names: set[str], window_seconds: float, now: float | None = None) -> tuple[str, dict[str, Any] | None]:
+def evidence_for(root: Path, rel_path: str, symbol_names: set[str], window_seconds: float, now: float | None = None, sid: str | None = None) -> tuple[str, dict[str, Any] | None]:
     """Strongest evidence that `rel_path` was investigated recently.
 
     Returns ("target", entry) when a command named the file or one of its
@@ -116,7 +166,7 @@ def evidence_for(root: Path, rel_path: str, symbol_names: set[str], window_secon
     rel = rel_path.replace("\\", "/")
     stem = Path(rel).stem
     task_entry = None
-    for entry in reversed(recent(root, window_seconds, now)):
+    for entry in reversed(recent(root, window_seconds, now, sid=sid)):
         command = entry.get("command", "")
         if command not in INVESTIGATION_COMMANDS:
             continue
@@ -133,8 +183,8 @@ def evidence_for(root: Path, rel_path: str, symbol_names: set[str], window_secon
 
 # --- task frame -----------------------------------------------------------------------
 
-def load_task(root: Path) -> dict[str, Any]:
-    path = session_dir(root, create=False) / TASK_FILE
+def load_task(root: Path, sid: str | None = None) -> dict[str, Any]:
+    path = session_dir(root, create=False, sid=sid) / TASK_FILE
     if not path.is_file():
         return {}
     try:
@@ -144,17 +194,17 @@ def load_task(root: Path) -> dict[str, Any]:
         return {}
 
 
-def save_task(root: Path, task: dict[str, Any]) -> dict[str, Any]:
+def save_task(root: Path, task: dict[str, Any], sid: str | None = None) -> dict[str, Any]:
     task["updated"] = time.time()
     try:
-        (session_dir(root) / TASK_FILE).write_text(json.dumps(task, indent=1, default=str), encoding="utf-8")
+        (session_dir(root, sid=sid) / TASK_FILE).write_text(json.dumps(task, indent=1, default=str), encoding="utf-8")
     except OSError:
         pass
     return task
 
 
-def clear_task(root: Path) -> bool:
-    path = session_dir(root, create=False) / TASK_FILE
+def clear_task(root: Path, sid: str | None = None) -> bool:
+    path = session_dir(root, create=False, sid=sid) / TASK_FILE
     if path.is_file():
         path.unlink()
         return True
@@ -162,7 +212,7 @@ def clear_task(root: Path) -> bool:
 
 
 def update_task(root: Path, request: str = "", intent: str = "", target: str = "", assumption: str = "", material: bool = False,
-                question: str = "", resolve: str = "", answer: str = "", confirm: str = "") -> dict[str, Any]:
+                question: str = "", resolve: str = "", answer: str = "", confirm: str = "", sid: str | None = None) -> dict[str, Any]:
     """Merge one change into the task frame and return it.
 
     - `assumption` adds {text, material, confirmed: False}; `confirm` marks the
@@ -170,7 +220,7 @@ def update_task(root: Path, request: str = "", intent: str = "", target: str = "
     - `question` adds an open question; `resolve` marks the question whose text
       contains that string as resolved with `answer`.
     """
-    task = load_task(root)
+    task = load_task(root, sid=sid)
     task.setdefault("assumptions", [])
     task.setdefault("questions", [])
     task.setdefault("started", date.today().isoformat())
@@ -194,7 +244,7 @@ def update_task(root: Path, request: str = "", intent: str = "", target: str = "
             if resolve.lower() in q["text"].lower():
                 q["resolved"] = True
                 q["answer"] = answer
-    return save_task(root, task)
+    return save_task(root, task, sid=sid)
 
 
 def open_questions(task: dict[str, Any]) -> list[str]:
@@ -232,17 +282,17 @@ def file_digest(path: Path) -> str:
         return "missing"
 
 
-def open_gate(root: Path, rel: str, assumptions: list[str]) -> None:
-    task = load_task(root)
+def open_gate(root: Path, rel: str, assumptions: list[str], sid: str | None = None) -> None:
+    task = load_task(root, sid=sid)
     if not task:
         return
     task["gate"] = {"file": rel, "digest": file_digest(root / rel), "assumptions": list(assumptions), "t": time.time()}
-    save_task(root, task)
+    save_task(root, task, sid=sid)
 
 
-def settle_gate(root: Path) -> list[str]:
+def settle_gate(root: Path, sid: str | None = None) -> list[str]:
     """Confirm the assumptions of an approved gated edit; return what it confirmed."""
-    task = load_task(root)
+    task = load_task(root, sid=sid)
     gate = task.get("gate") if task else None
     if not gate or file_digest(root / gate.get("file", "")) == gate.get("digest"):
         return []
@@ -252,28 +302,28 @@ def settle_gate(root: Path) -> list[str]:
             a.update(confirmed=True, source="edit-gate approval")
             confirmed.append(a["text"])
     task.pop("gate", None)
-    save_task(root, task)
+    save_task(root, task, sid=sid)
     return confirmed
 
 
 # --- small per-key JSON state (counters, caches) ------------------------------------
 
-def _state_path(root: Path, key: str) -> Path:
+def _state_path(root: Path, key: str, sid: str | None = None) -> Path:
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in key)[:80]
-    return session_dir(root) / f"{safe}.json"
+    return session_dir(root, sid=sid) / f"{safe}.json"
 
 
-def load_state(root: Path, key: str) -> dict[str, Any]:
-    path = _state_path(root, key)
+def load_state(root: Path, key: str, sid: str | None = None) -> dict[str, Any]:
+    path = _state_path(root, key, sid=sid)
     try:
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     except (OSError, ValueError):
         return {}
 
 
-def save_state(root: Path, key: str, data: dict[str, Any]) -> None:
+def save_state(root: Path, key: str, data: dict[str, Any], sid: str | None = None) -> None:
     try:
-        _state_path(root, key).write_text(json.dumps(data, default=str), encoding="utf-8")
+        _state_path(root, key, sid=sid).write_text(json.dumps(data, default=str), encoding="utf-8")
     except OSError:
         pass
 
@@ -304,21 +354,21 @@ def tree_signature(root: Path) -> str:
 VERIFICATION_KEY = "verification"
 
 
-def save_verification(root: Path, record_: dict[str, Any]) -> None:
-    save_state(root, VERIFICATION_KEY, {**record_, "t": time.time(), "signature": tree_signature(root)})
+def save_verification(root: Path, record_: dict[str, Any], sid: str | None = None) -> None:
+    save_state(root, VERIFICATION_KEY, {**record_, "t": time.time(), "signature": tree_signature(root)}, sid=sid)
 
 
-def load_verification(root: Path) -> dict[str, Any]:
+def load_verification(root: Path, sid: str | None = None) -> dict[str, Any]:
     """The last executed verification, with `fresh` = the tree is unchanged since."""
-    data = load_state(root, VERIFICATION_KEY)
+    data = load_state(root, VERIFICATION_KEY, sid=sid)
     if data:
         data["fresh"] = data.get("signature") == tree_signature(root)
     return data
 
 
-def hook_log(root: Path, entry: dict[str, Any]) -> None:
+def hook_log(root: Path, entry: dict[str, Any], sid: str | None = None) -> None:
     """Diagnostics for every hook invocation (decision, reason, timing)."""
     try:
-        _append(session_dir(root) / HOOK_LOG_FILE, {"t": time.time(), "pid": os.getpid(), **entry})
+        _append(session_dir(root, sid=sid) / HOOK_LOG_FILE, {"t": time.time(), "pid": os.getpid(), **entry})
     except OSError:
         pass

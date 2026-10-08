@@ -37,7 +37,7 @@ from typing import Any
 
 from lord import session
 from lord.config import load_config
-from lord.inventory import PROBE_BYTES, classify, language_of
+from lord.gate import EVIDENCE_WINDOW_SECONDS, TRIVIAL_EDIT_LINES, decide_edit, is_code  # noqa: F401 - re-exported constants
 from lord.paths import is_within
 
 EVENTS = ("pre-tool", "post-tool", "pre-invocation", "post-invocation", "stop")
@@ -50,8 +50,6 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "post-invocation": {},
     "stop": {},
 }
-EVIDENCE_WINDOW_SECONDS = 45 * 60
-TRIVIAL_EDIT_LINES = 3
 MAX_STOP_CONTINUATIONS = 2
 STOP_VERIFY_BUDGET_SECONDS = 540
 
@@ -127,22 +125,11 @@ def _edit_shape(tool: str, args: dict[str, Any], exists: bool) -> tuple[str, int
     return "unknown", 0
 
 
-def _is_code(full: Path | None, rel: str) -> bool:
-    language = language_of(Path(rel))
-    probe = b""
-    if full is not None and full.is_file():
-        try:
-            with full.open("rb") as handle:
-                probe = handle.read(PROBE_BYTES)
-        except OSError:
-            probe = b""
-    kind, _ = classify(rel, language, probe, b"\x00" not in probe)
-    return kind in ("source", "script")
-
-
 # --- PreToolUse ------------------------------------------------------------------------
 
 def decide_pre_tool(payload: dict[str, Any], root: Path, now: float | None = None) -> dict[str, Any]:
+    """Antigravity adapter: parse the write-tool payload, then let the
+    host-neutral gate (`lord.gate.decide_edit`) decide."""
     tool_call = payload.get("toolCall") or {}
     tool = str(tool_call.get("name") or "")
     args = tool_call.get("args") or {}
@@ -152,80 +139,10 @@ def decide_pre_tool(payload: dict[str, Any], root: Path, now: float | None = Non
     if full is None:
         return {"decision": "allow", "_audit": f"{tool}: target {rel!r} outside workspace or missing"}
     exists = full.is_file()
-    if not _is_code(full, rel):
+    if not is_code(root, rel):
         return {"decision": "allow", "_audit": f"{tool} {rel}: not a code file"}
     shape, lines = _edit_shape(tool, args, exists)
-
-    # LEVEL 3: the model itself recorded open questions for this task and has not
-    # resolved them. Applies to every code edit, trivial ones included: a
-    # one-line change can implement an undecided interpretation.
-    questions = session.open_questions(session.load_task(root))
-    if questions:
-        listed = "; ".join(q[:120] for q in questions[:3])
-        return {
-            "decision": "deny",
-            "reason": (f"LORD task gate: the task frame has {len(questions)} open question(s) you recorded ({listed}). Ask the user, then "
-                       f"`python -m lord task resolve \"<question text>\" --answer \"<answer>\"` before editing {rel}."),
-        }
-
-    result = _evidence_decision(root, rel, exists, shape, lines, now)
-    if result["decision"] == "deny":
-        return result
-    # LEVEL 2 confirmation boundary: an unconfirmed material assumption makes the
-    # next code edit a user decision (approval is observed when the file changes)
-    confirmed = session.settle_gate(root)
-    pending = session.unconfirmed_material(session.load_task(root))
-    if pending:
-        session.open_gate(root, rel, pending)
-        listed = "; ".join(a[:160] for a in pending[:3])
-        reason = (f"LORD confirmation boundary: this edit of {rel} implements unconfirmed material assumption(s): {listed}. "
-                  f"Approve only if that is what the user meant; otherwise reject and ask the user.")
-        if result.get("reason"):
-            reason += " " + result["reason"]
-        return {"decision": "ask", "reason": reason, "_audit": f"confirmation boundary for {len(pending)} assumption(s)"}
-    if confirmed:
-        result["_audit"] = f"{result.get('_audit', '')}; gated edit approved, confirmed: {'; '.join(c[:60] for c in confirmed)}".lstrip("; ")
-    return result
-
-
-def _evidence_decision(root: Path, rel: str, exists: bool, shape: str, lines: int, now: float | None) -> dict[str, Any]:
-    """The investigation-evidence decision for one code edit (allow / ask / deny)."""
-    if shape == "edit" and 0 < lines <= TRIVIAL_EDIT_LINES:
-        return {"decision": "allow", "_audit": f"{rel}: trivial edit ({lines} line(s))"}
-    symbol_names: set[str] = set()
-    if exists:
-        try:
-            from lord.index import load_index
-
-            index = load_index(root)
-            if index is not None:
-                symbol_names = {s.name for s in index.symbols_in(rel)} | {s.qualname for s in index.symbols_in(rel)}
-        except Exception:  # noqa: BLE001 - evidence lookup is best-effort
-            symbol_names = set()
-    level, entry = session.evidence_for(root, rel, symbol_names, EVIDENCE_WINDOW_SECONDS, now)
-    label = f"{shape} of {rel} ({lines} line(s))" if lines else f"{shape} of {rel}"
-
-    if shape == "new-file":
-        if entry is not None and entry.get("command") in ("reuse", "brief", "context"):
-            return {"decision": "allow", "_audit": f"{label}: reuse/brief/context evidence `{entry['command']} {entry.get('target', '')}`"}
-        return {
-            "decision": "deny",
-            "reason": (f"LORD pre-edit gate: {rel} is a new code file and no `lord reuse`, `brief` or `context` ran in this session. "
-                       f"Run `python -m lord reuse \"<behaviour>\" --name <Name>` (reuse -> extend -> refactor -> create), then retry."),
-        }
-    if level == "target":
-        return {"decision": "allow", "_audit": f"{label}: investigated (`{entry['command']} {entry.get('target', '')}`)"}
-    if level == "task":
-        return {
-            "decision": "ask",
-            "reason": (f"LORD pre-edit gate: {rel} was not itself investigated this session (only `{entry['command']} {entry.get('target', '')}`). "
-                       f"Approve if intended, or run `python -m lord brief {rel}` first."),
-        }
-    return {
-        "decision": "deny",
-        "reason": (f"LORD pre-edit gate: no LORD investigation ran in this session before a {shape} of {rel}. "
-                   f"Run `python -m lord context {rel} --intent \"<goal>\"` (or `lord brief`, `lord refs`, `lord impact` on the symbol), then retry."),
-    }
+    return decide_edit(root, rel, shape, lines, now=now, exists=exists)
 
 
 # --- PreInvocation -----------------------------------------------------------------------

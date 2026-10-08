@@ -22,7 +22,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from lord import session
 from lord.change_surface import git_changes, measure, project_scope
@@ -36,6 +36,12 @@ from lord.reuse import reuse_report
 
 NPM_DEFAULT_TEST = "no test specified"
 STEP_TIMEOUT = 600
+
+# How a verification command is executed: (argv, cwd, timeout) -> a
+# `subprocess.CompletedProcess`-shaped result (returncode, stdout, stderr).
+# It may raise `subprocess.TimeoutExpired` (step times out) or `OSError`
+# (step unavailable), exactly as `subprocess.run` does.
+Executor = Callable[[list[str], Path, int], subprocess.CompletedProcess[str]]
 
 
 @dataclass
@@ -115,14 +121,24 @@ def _detect_steps_in(root: Path, index: Index, prefix: str) -> list[Step]:
     return steps
 
 
-def run_steps(root: Path, steps: list[Step], timeout: int = STEP_TIMEOUT) -> None:
+def host_executor(argv: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess[str]:
+    """The default `Executor`: run the command on the host."""
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+
+
+def run_steps(root: Path, steps: list[Step], timeout: int = STEP_TIMEOUT, executor: Executor | None = None) -> None:
+    """Execute `steps` in place, recording status, exit code, duration and
+    output tail on each. `executor=None` runs them on the host exactly as
+    before; an engine passes its sandbox so `verify --run` and the Stop gate
+    never leave it."""
+    execute = executor if executor is not None else host_executor
     for step in steps:
         if not step.available:
             step.status = "unavailable"
             continue
         started = time.time()
         try:
-            completed = subprocess.run(step.argv, cwd=root / step.cwd if step.cwd else root, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+            completed = execute(step.argv, root / step.cwd if step.cwd else root, timeout)
         except subprocess.TimeoutExpired:
             step.status, step.seconds = "timeout", time.time() - started
             continue
@@ -147,7 +163,8 @@ def step_label(argv: list[str]) -> str:
     return " ".join([Path(argv[0]).name, *argv[1:3]])
 
 
-def verify(config: LordConfig, index: Index, scope: tuple[str, ...] = (), run: bool = False, base: str | None = None, staged: bool = False, timeout: int = STEP_TIMEOUT) -> Report:
+def verify(config: LordConfig, index: Index, scope: tuple[str, ...] = (), run: bool = False, base: str | None = None, staged: bool = False, timeout: int = STEP_TIMEOUT,
+           executor: Executor | None = None) -> Report:
     root = config.root.resolve()
     report = Report(title="verification", meta={"root": str(root), "ran": run})
     # `outstanding` holds facts that make the change NOT VERIFIED (a failing or
@@ -204,7 +221,7 @@ def verify(config: LordConfig, index: Index, scope: tuple[str, ...] = (), run: b
     steps = [s for r in project_roots for s in detect_steps(root, index, r)]
     report.meta["project_roots"] = project_roots
     if run:
-        run_steps(root, steps, timeout=timeout)
+        run_steps(root, steps, timeout=timeout, executor=executor)
     for step in steps:
         if not run:
             report.add(Finding(kind="verification-step", summary=f"{step.name}: {' '.join(step.argv[-3:])}", severity=OK if step.available else WARN, confidence=CONFIRMED,
