@@ -1,8 +1,9 @@
 """File tools: Read, Write, Edit, Glob, Grep (INTERFACES.md section 8).
 
 Every path goes through `paths.contained` first. `Write` refuses to overwrite
-a file this session never read; `Edit` is exact unique match only in E1 (the
-normalised and fuzzy cascade is E3). `Grep` selects files with the core's
+a file this session never read, and `Edit` refuses a file never read, then
+hands the match and the write to the E3 cascade (`forge.edit`: exact,
+normalised, fuzzy; atomic write; syntax check with rollback). `Grep` selects files with the core's
 inventory (same exclusions and text detection as every LORD command) and
 scans them with a regex in pure Python; `lord.search.find_identifier` is
 whole-identifier only, so reusing it for a regex grep would have changed
@@ -23,6 +24,7 @@ from lord.config import load_config
 from lord.inventory import build_inventory
 from lord.search import MAX_SCAN_BYTES
 
+from forge.edit import cascade as edit_cascade   # the module, not the name: `forge.edit` imports `forge.tools.paths` back
 from forge.tools.base import ToolContext, ToolResult, ToolSpec, failure
 from forge.tools.paths import ContainmentError, contained, credential_match, relative
 
@@ -118,26 +120,38 @@ def edit(ctx: ToolContext, args: dict) -> ToolResult:
     if old == new:
         return failure("Edit refused: old_string and new_string are identical")
     try:
-        text = _text_of(real)
+        if _text_of(real) is None:
+            return failure(f"Edit refused: {rel} is a binary file", files=[rel])
     except OSError as exc:
         return failure(f"Edit failed: {exc}", files=[rel])
-    if text is None:
-        return failure(f"Edit refused: {rel} is a binary file", files=[rel])
-    count = text.count(old)
-    if count == 0:
-        hint = " The file uses CRLF line endings, so a multi-line old_string must contain \\r\\n." if "\r\n" in text else ""
-        return failure(f"Edit failed: old_string not found in {rel} (0 matches). The match is exact, including whitespace; Read the file and copy the text verbatim.{hint}", files=[rel])
-    if count > 1 and not args.get("replace_all", False):
-        return failure(f"Edit failed: old_string matches {count} places in {rel}; include more surrounding context to make it unique, or set replace_all=true", files=[rel])
-    updated = text.replace(old, new) if args.get("replace_all", False) else text.replace(old, new, 1)
-    try:
-        with real.open("w", encoding="utf-8", newline="") as handle:
-            handle.write(updated)
-    except OSError as exc:
-        return failure(f"Edit failed: {exc}", files=[rel])
-    ctx.read_files.add(rel)
-    made = count if args.get("replace_all", False) else 1
-    return ToolResult(text=f"Edited {rel}: {made} replacement{'s' if made != 1 else ''}", data={"path": rel, "replacements": made}, files=[rel])
+    if rel not in ctx.read_files:   # the read-before-edit guard stays in front of the cascade (section 21)
+        return failure(f"Edit refused: {rel} was not read in this session; Read it first, then Edit", files=[rel])
+    replace_all = bool(args.get("replace_all", False))
+    result = edit_cascade.apply(ctx.root, rel, old, new, replace_all=replace_all, ctx=ctx)
+    data = {"path": rel, "stage": result.stage, "replacements": result.replacements, "lines": list(result.lines)}
+    if not result.ok:
+        if result.syntax_error:
+            text = f"Edit failed: {result.hint}\n{result.syntax_error}"
+        else:
+            text = f"Edit failed: {result.hint}"
+        if result.notes:
+            text += f"\n[{result.notes}]"
+        return failure(text, files=[rel], **data, syntax_error=result.syntax_error)
+    made = result.replacements
+    text = f"Edited {rel} at line {result.lines[0]} ({STAGE_LABELS[result.stage]}; {made} replacement{'s' if made != 1 else ''})"
+    if result.stage != "exact":
+        text += "\n" + result.applied   # what landed differs from what was typed; the model must see it
+    if result.notes:
+        text += f"\n[{result.notes}]"
+    return ToolResult(text=text, data=data, files=[rel])
+
+
+STAGE_LABELS = {
+    "exact": "exact match",
+    "normalised": "matched after normalising whitespace, quotes and indentation",
+    "fuzzy": "fuzzy match",
+    "none": "no match",
+}
 
 
 # --- Glob ----------------------------------------------------------------------------
@@ -288,8 +302,11 @@ SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         name="Edit", read_only=False, handler=edit,
-        description="Replace old_string with new_string in a workspace file. old_string must match exactly once (whitespace included); "
-                    "zero matches and several matches both fail. Set replace_all to change every occurrence.",
+        description="Replace old_string with new_string in a workspace file that was Read in this session. old_string must occur once; "
+                    "differences in line endings, trailing whitespace, tabs, smart quotes and indentation are tolerated, and a close "
+                    "but inexact match is applied with the resulting diff shown back. Several matches fail with their line numbers. "
+                    "Set replace_all to change every exact or whitespace-normalised occurrence (never a fuzzy one). "
+                    "Python, JavaScript and TypeScript files are syntax-checked after the write and the edit is rolled back on a new error.",
         parameters={"type": "object", "properties": {
             "file_path": {"type": "string"},
             "old_string": {"type": "string"},

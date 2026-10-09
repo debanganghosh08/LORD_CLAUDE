@@ -186,6 +186,10 @@ def stop_gate(ctx: ToolContext, *, executor: Executor, budget_seconds: float = S
             "reason": (f"LORD completion gate: deterministic verification failed ({lines}). Fix it, re-run `python -m lord verify --run`, "
                        f"and only then report completion with its Verification block. Continuation {continuations}/{MAX_STOP_CONTINUATIONS}."),
             "_audit": f"verification failed; continuation {continuations}/{MAX_STOP_CONTINUATIONS}",
+            # E3 (section 24): the failing steps as the core recorded them, so the
+            # loop can sign the failure and hand the tail back. Additive; the
+            # core's own hook has no reader for it.
+            "failing": list(cached["failing"]),
         }
     session.save_state(root, key, {"signature": signature, "verify": cached, "continuations": continuations}, sid=ctx.sid)
     warnings = [o for o in cached.get("outstanding", []) if "not executed" not in o] + list(cached.get("advisories", []))

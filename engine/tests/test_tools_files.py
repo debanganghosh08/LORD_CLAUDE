@@ -66,9 +66,11 @@ def test_read_shows_crlf_files_without_stray_carriage_returns(world):
     result = _call(ctx, "Read", file_path="dos.txt")
     assert result.ok and result.text == "     1\tone\n     2\ttwo\n[file uses CRLF line endings]" and result.data["crlf"] is True
     assert (ws / "dos.txt").read_bytes() == b"one\r\ntwo\r\n", "display only; the file is untouched"
-    miss = _call(ctx, "Edit", file_path="dos.txt", old_string="one\ntwo", new_string="x")
-    assert not miss.ok and "CRLF" in miss.text, "the exact-match failure says why a copied multi-line string did not match"
-    assert _call(ctx, "Edit", file_path="dos.txt", old_string="one\r\ntwo", new_string="x").ok
+    # E3: the copied LF string matches at the normalised stage and the file keeps its CRLF (the E1 exact-only failure is gone)
+    lf = _call(ctx, "Edit", file_path="dos.txt", old_string="one\ntwo", new_string="x\ny")
+    assert lf.ok and lf.data["stage"] == "normalised" and (ws / "dos.txt").read_bytes() == b"x\r\ny\r\n"
+    assert _call(ctx, "Edit", file_path="dos.txt", old_string="x\r\ny", new_string="z").data["stage"] == "exact"
+    assert (ws / "dos.txt").read_bytes() == b"z\r\n"
 
 
 def test_read_refuses_directory_missing_and_binary(world):
@@ -98,11 +100,26 @@ def test_write_creates_and_refuses_unread_overwrite(world):
 
 # --- Edit ------------------------------------------------------------------------------
 
+def test_edit_requires_a_read_first(world):
+    """E3: the read-before-edit guard sits in front of the cascade, as the
+    unread-overwrite guard sits in front of Write."""
+    ws, _ = world
+    ctx = make_ctx(ws)
+    refused = _call(ctx, "Edit", file_path="src/app.py", old_string="return 'main'", new_string="return 'MAIN'")
+    assert not refused.ok and "was not read in this session" in refused.text and refused.files == ["src/app.py"]
+    assert (ws / "src/app.py").read_text() == "def main():\n    return 'main'\n\n\ndef helper():\n    return main()\n"
+    assert _call(ctx, "Read", file_path="src/app.py").ok
+    assert _call(ctx, "Edit", file_path="src/app.py", old_string="return 'main'", new_string="return 'MAIN'").ok
+    written = _call(ctx, "Write", file_path="fresh.py", content="x = 1\n")
+    assert written.ok and _call(ctx, "Edit", file_path="fresh.py", old_string="x = 1", new_string="x = 2").ok, "a file this session wrote counts as read"
+
+
 def test_edit_exact_unique_match(world):
     ws, _ = world
     ctx = make_ctx(ws)
+    _call(ctx, "Read", file_path="src/app.py")
     done = _call(ctx, "Edit", file_path="src/app.py", old_string="return 'main'", new_string="return 'MAIN'")
-    assert done.ok and done.data["replacements"] == 1 and done.files == ["src/app.py"]
+    assert done.ok and done.data["replacements"] == 1 and done.data["stage"] == "exact" and done.files == ["src/app.py"]
     assert (ws / "src/app.py").read_text() == "def main():\n    return 'MAIN'\n\n\ndef helper():\n    return main()\n"
     assert "src/app.py" in ctx.read_files
 
@@ -110,11 +127,13 @@ def test_edit_exact_unique_match(world):
 def test_edit_zero_and_several_matches_are_distinct_failures(world):
     ws, _ = world
     ctx = make_ctx(ws)
+    _call(ctx, "Read", file_path="src/app.py")
     before = (ws / "src/app.py").read_text()
-    zero = _call(ctx, "Edit", file_path="src/app.py", old_string="return  'main'", new_string="x")
-    assert not zero.ok and "0 matches" in zero.text and zero.files == ["src/app.py"]
+    zero = _call(ctx, "Edit", file_path="src/app.py", old_string="nothing of the sort\nanywhere here\n", new_string="x")
+    assert not zero.ok and "not found" in zero.text and "Closest region" in zero.text and zero.files == ["src/app.py"]
+    assert zero.data["stage"] == "none"
     many = _call(ctx, "Edit", file_path="src/app.py", old_string="main()", new_string="x")
-    assert not many.ok and "matches 2 places" in many.text and "replace_all" in many.text
+    assert not many.ok and "matches 2 places" in many.text and "replace_all" in many.text and many.data["stage"] == "exact"
     assert (ws / "src/app.py").read_text() == before
     assert "identical" in _call(ctx, "Edit", file_path="src/app.py", old_string="main", new_string="main").text
     assert "is empty" in _call(ctx, "Edit", file_path="src/app.py", old_string="", new_string="x").text
@@ -125,6 +144,7 @@ def test_edit_zero_and_several_matches_are_distinct_failures(world):
 def test_edit_replace_all(world):
     ws, _ = world
     ctx = make_ctx(ws)
+    _call(ctx, "Read", file_path="src/app.py")
     done = _call(ctx, "Edit", file_path="src/app.py", old_string="main()", new_string="run()", replace_all=True)
     assert done.ok and done.data["replacements"] == 2 and (ws / "src/app.py").read_text().count("run()") == 2
 

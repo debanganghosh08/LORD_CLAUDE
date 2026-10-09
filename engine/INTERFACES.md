@@ -653,6 +653,105 @@ engine against the fake provider playing a **malicious or compromised model**:
 Fixtures run three times each because model behaviour is scripted but timing
 is not.
 
+---
+
+# Phase E3 contract: edit and resilience
+
+Added 2026-10-08 after E2 shipped. E3 is the end of the owner-authorised
+subset; its exit is decision gate G2. Every mechanism below is anchored to an
+external signal, never to the model reflecting on itself.
+
+## 21. Edit cascade (`forge/edit/`)
+
+```python
+@dataclass(slots=True)
+class EditResult:
+    ok: bool
+    stage: Literal["exact", "normalised", "fuzzy", "none"]
+    applied: str = ""            # unified diff of what was written, shown back to the model
+    hint: str = ""               # on failure: the closest region, numbered, with 3 lines of context, and a diff against old_string
+    syntax_error: str = ""       # when the post-write check failed and the write was rolled back
+
+def apply(root: Path, rel: str, old: str, new: str, *, replace_all: bool = False, ctx: ToolContext) -> EditResult
+```
+
+Stages, in order, stopping at the first that applies: (1) exact unique match;
+several matches return their line numbers and ask for more context; (2)
+normalised match, unique only: CRLF and LF, trailing whitespace, tabs against
+spaces, smart quotes, and re-indentation by the detected delta; (3) fuzzy match
+on a line window with similarity at least 0.92 and a margin of at least 0.05
+over the runner-up, **never under `replace_all`**, with the applied diff shown
+back so the model sees what actually changed. On failure the hint names the
+closest region. The write is atomic; a syntax check runs afterwards
+(`ast.parse` for Python, `node --check` and `tsc --noEmit` when present for
+JavaScript and TypeScript) and a failure rolls the write back with the error.
+CRLF and a byte-order mark are preserved. The read-before-edit hash check from
+E1 stays in front of all of this. Exit criterion: on a corpus of edits with
+injected whitespace, quote and indentation drift, at least 90% apply at a stage
+other than `none`, and zero apply to the wrong region.
+
+## 22. Compaction (`forge/compact.py`)
+
+Cheapest first, each layer measured by the E1 size estimate:
+
+- **L0**, on insertion: a tool result longer than a budget is compressed to its
+  head, its tail and its important lines (errors, paths, assertions), and the
+  full text is written to `.lord/session/outputs/<sha1-16>.txt`. The stub names
+  that path, so the model can `Read` it: a recall receipt, no new tool.
+- **L1**: tool results older than N turns are replaced by one-line stubs that
+  keep the receipt path.
+- **L2**: at 70% of the effective window (the smaller of the advertised window
+  and half of it for a weak model), the history prefix is summarised by the
+  `summariser` role. The user's request, every error string and every path are
+  preserved verbatim, and a test asserts that by searching the compacted
+  conversation for each.
+- **L3**: after three compactions in one run, restart from
+  `lord.memory.write_handoff` with a fresh context.
+
+Thrash, meaning two compactions without a turn between them, stops the run with
+a report. Every compaction is an audit `decision` with the before and after
+sizes. Exit criterion: the fact-preservation checks pass 100% on the fixtures.
+
+## 23. Stuck detector (`forge/stuck.py`)
+
+```python
+class Stuck:
+    def observe(self, call: ToolCall | None, result: ToolResult | None, tree_signature: str) -> Verdict | None
+```
+
+Triggers: the same normalised tool call three times; A-B-A-B alternation of two
+calls; three identical edit failures; eight turns with no file change and no
+test change; three text-only turns in a row. The ladder is applied by the loop,
+one rung per trigger: nudge (a system message naming the pattern), escalate the
+model tier, fresh-context restart with a failure digest, then stop with
+`stop_reason="stuck"`. Every rung is an audit `decision`.
+
+## 24. Error-feedback retries (in `loop.py` and `lordbridge.py`)
+
+When the stop gate reports a failing step, the failing tail (at most 40 lines,
+compressed by L0) goes back to the model as the continuation message. The same
+failure signature (the step name plus a hash of its normalised tail) is retried
+at most three times, then the loop restarts with a fresh context carrying the
+plan and a digest of the failures. This composes with the existing continuation
+cap from the core; whichever is reached first ends the run.
+
+## 25. Background test watcher (`forge/bg.py`)
+
+A thread that debounces three seconds on `lord.session.tree_signature`, runs
+the detected test step through the sandbox executor, and hands the failing tail
+(at most 40 lines) to the loop, which injects it as a system message at the
+next turn. Process trees are killed on stop. Off by default in headless mode;
+on in interactive mode; configurable in `forge.toml` `[watch]`.
+
+## 26. Exit gate for E3 and decision gate G2
+
+E3's own criteria are in sections 21 and 22. G2 is the owner's decision point:
+the engine with the LORD skills against an existing open harness with the same
+skills, on the acceptance scenarios, paired, with pass^3 and tokens per task.
+That measurement needs a real model series and the owner's go-ahead on the
+request budget; the engine ships the harness to run it (`forge eval`), the
+decision is not automated.
+
 ## 20. E2 integration notes (added 2026-10-08, after waves A and B)
 
 Additive changes the integration needed; nothing above is altered.
@@ -703,3 +802,102 @@ Additive changes the integration needed; nothing above is altered.
 - **`stop_gate`** reads the reuse record from this conversation's scope,
   then the legacy one; `lord.review.verify` itself has no session-id
   parameter and saves its record workspace-wide, as the core's own hook does.
+
+## 27. E3 integration notes (added 2026-10-09, after waves A and B)
+
+Additive deltas the integration found or needed; nothing above is rewritten.
+Where a number below contradicts an earlier section, this section is what
+the code does.
+
+- **`EditResult` (section 21) carries three fields beyond the contract's
+  five**: `notes` (a skipped check, the fuzzy stage's similarity, a
+  syntax problem the file already had), `replacements` (how many regions
+  were replaced; above one only under `replace_all`) and `lines` (the
+  1-based inclusive range the first replacement covered in the original
+  file). A failure's `stage` is the stage at which the cascade *stopped*:
+  the one that found candidates and declined on an ambiguity (several
+  exact matches, a fuzzy window under the margin or under `replace_all`),
+  and `"none"` only when no stage found a region at all; a write or
+  syntax failure keeps the stage that applied.
+- **The post-write syntax check keeps the edit when no new syntax error is
+  introduced**: after a rollback the checker runs on the original text
+  too, and when the error is one the file already had the write is
+  re-applied and the problem is reported in `notes`. Only a syntax error
+  the edit *introduced* (`forge.edit.syntax.introduced`) leaves the file
+  rolled back with `syntax_error` set.
+- **The read-before-edit guard is membership, not a hash**: `Edit` and
+  `Write` on an existing file require `rel in ctx.read_files`, which
+  `Read` fills. The E1 contract said "hash check"; no hash is stored, so
+  a file changed by a command between the read and the edit is not
+  refused by the guard (the cascade's exact stage refuses when the
+  `old_string` is gone).
+- **`Stuck.observe(call, result, tree_signature, *, turn=None)`** (section
+  23): `turn` is the loop's turn counter, so `no_progress` counts turns,
+  not calls. The loop passes it on every observation. **`Stuck.note_signature(sig)`**
+  (added here) re-primes the detector after the loop itself changed the
+  tree by writing a handoff on a restart; without it a restart would read
+  as progress, reset the ladder, and `stop` would never be reached.
+- **`compress_output(text, *, budget_chars, receipt_dir, root=None, ...)`**
+  (section 22): `root` makes the stub name the receipt relative to the
+  workspace, the form `Read` accepts. The loop calls it with
+  `receipt_dir=root/.lord/session/outputs` and `root=root`. The stub may
+  exceed the budget when the middle is dense with errors: important lines
+  are capped by count (80), never by bytes, because dropping an error to
+  meet a byte budget is the failure compaction exists to avoid.
+- **L3 counts L2 summarisations only.** `should_restart` is fed the number
+  of L2s since the last restart; L0 and L1 are not compactions in that
+  sense (they run on nearly every turn). Thrash is likewise two L2s in
+  the same turn, which the loop reaches when one summary leaves the full
+  prompt still over the threshold; it stops the run with
+  `error_kind="compaction_thrash"`. L1's audit sizes are the
+  conversation's estimate; L2's and L3's are the full prompt's.
+- **L2 measures the full prompt**: static prefix, tool schemas and the
+  conversation through `context.measure` on the built message list, not
+  the conversation alone. The effective window is the role chain's first
+  deployment's context times `[compaction] effective_window_fraction`,
+  halved when the deployment's `notes` contain the word `weak`. The
+  summariser is one model call on the `summariser` chain through `_send`,
+  counted and charged like any other request (`role` on the `model`
+  audit entry); a registry without that role falls back to the loop's
+  role with a `role_fallback` decision. The same fallback applies to the
+  `planner` chain on `escalate`.
+- **A restart rebuilds the conversation as `[user request, system
+  handoff]`** and writes the handoff with `lord.memory.write_handoff`,
+  which lives at `docs/state/handoff.json` in the workspace: a tracked
+  path, so a restart leaves an untracked file the next commit will see.
+  The workspace context (`build`) also carries the handoff from disk, so
+  after a restart the model sees it twice; the cost is small and the
+  on-disk copy serves the next session.
+- **The transcript keeps the uncompacted messages** plus `compaction` and
+  `restart` events and the restart's system message; `forge resume`
+  rebuilds the full conversation and the loop re-applies L1 and L2 to it.
+- **Error feedback (section 24) and the core's cap.** The bridge's
+  `stop_gate` continue dict gained `failing` (the core's own
+  `{summary, tail}` records) so the loop can sign a failure: the step
+  name plus a sha256 of the tail with digits blanked. The tail the core
+  records is **at most three lines** (`lord.review.verify` keeps
+  `evidence[-3:]`; the finding holds 12, the `Step` 30), so the "at most
+  40 lines" bound is never reached without a core change. The same
+  signature continues at most `MAX_SAME_FAILURE = 3` times, then the
+  loop restarts with the plan and the digest. **`lord.hooks.MAX_STOP_CONTINUATIONS`
+  is 2**, so under the default the core's cap always hits first and the
+  engine's restart is unreachable; the tests raise the core's cap to
+  exercise the engine's path. Three continuations are also three
+  text-only turns, so the stuck detector's `text_only` nudge rides beside
+  the third continuation.
+- **The watcher cannot interrupt a synchronous executor** (section 25):
+  `Watcher.stop()` joins a step in flight up to its own timeout; the
+  runner kills the process tree, not the watcher. Its steps are the
+  root-level `detect_steps`; sub-project steps (a `demo/` with its own
+  manifest) are the stop gate's business. `forge.toml [watch] enabled`
+  and `--watch/--no-watch` override the mode default (off headless, on
+  interactive); `doctor` reports the setting.
+- **`forge eval` (section 26)** exports each workspace with `python -m
+  lord acceptance workspace`, takes each prompt from
+  `lord.acceptance.SCENARIOS` in process, runs the engine through
+  `forge.cli.assemble` with the watcher off, and judges with `python -m
+  lord acceptance check`. The report keeps a check's verdict and, per
+  finding, its kind and outcome only: the summaries name the expected
+  fix and would leak the answer into a report the next run could read.
+  pass^k is 1 only when all k repetitions passed the deterministic
+  checks, so a REVIEW verdict (human review needed) counts as a miss.

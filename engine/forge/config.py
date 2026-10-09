@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from forge.budget import Caps
+from forge.compact import L2_KEEP_RECENT_TURNS, L2_THRESHOLD
 from forge.hooks import DEFAULT_TIMEOUT as DEFAULT_HOOK_TIMEOUT
 from forge.hooks import EVENTS as HOOK_EVENTS
 from forge.hooks import Hook
@@ -47,11 +48,26 @@ AUTONOMY_LEVELS = ("A0", "A1", "A2")
 #: and the choice is reported rather than assumed (INTERFACES.md section 14).
 DEFAULT_BACKEND = "auto"
 BACKENDS = ("auto", "host", "wsl", "docker")
+#: `[watch] enabled`: None means the mode decides (off headless, on
+#: interactive; INTERFACES.md section 25).
+DEFAULT_WATCH: bool | None = None
+#: `[compaction]` (section 22): the effective window is the deployment's
+#: context times this fraction (halved again when its notes mark it weak);
+#: L2 runs at `l2_threshold` of it; L1 and L2 keep the last
+#: `keep_recent_turns` assistant turns verbatim.
+DEFAULT_WINDOW_FRACTION = 1.0
 
 
 def default_caps() -> Caps:
     """The ceilings a run gets when nothing configures them."""
     return Caps(turns=DEFAULT_TURNS, usd=DEFAULT_USD, wall_seconds=DEFAULT_WALL_SECONDS, requests=DEFAULT_REQUESTS)
+
+
+@dataclass(slots=True)
+class Compaction:
+    effective_window_fraction: float = DEFAULT_WINDOW_FRACTION
+    l2_threshold: float = L2_THRESHOLD
+    keep_recent_turns: int = L2_KEEP_RECENT_TURNS
 
 
 @dataclass(slots=True)
@@ -76,6 +92,10 @@ class Settings:
     hooks: list[Hook] = field(default_factory=list)
     #: `[[permissions.rules]]` entries (section 12), in file order.
     rules: list[Rule] = field(default_factory=list)
+    #: `[watch] enabled` (section 25); None lets the mode decide.
+    watch: bool | None = DEFAULT_WATCH
+    #: `[compaction]` (section 22).
+    compaction: Compaction = field(default_factory=Compaction)
 
     def state_dir(self) -> Path:
         """Engine state lives under the core's state directory, which already
@@ -208,6 +228,49 @@ def _exec_backend(data: dict[str, Any]) -> tuple[str, str]:
     return backend, ""
 
 
+def parse_watch(data: dict[str, Any]) -> tuple[bool | None, list[str]]:
+    """(enabled, problems) from `[watch]`: None when the table or the key is
+    absent, so the mode decides; a wrong shape is named and ignored."""
+    section = data.get("watch")
+    if section is None:
+        return DEFAULT_WATCH, []
+    if not isinstance(section, dict):
+        return DEFAULT_WATCH, ["watch must be a table ([watch])"]
+    enabled = section.get("enabled")
+    if enabled is None:
+        return DEFAULT_WATCH, []
+    if not isinstance(enabled, bool):
+        return DEFAULT_WATCH, [f"watch.enabled must be true or false, not {enabled!r}"]
+    return enabled, []
+
+
+def parse_compaction(data: dict[str, Any]) -> tuple[Compaction, list[str]]:
+    """(settings, problems) from `[compaction]`, with the same skip-and-name
+    contract as `parse_hooks`: a bad value keeps its default and is named."""
+    section = data.get("compaction")
+    if section is None:
+        return Compaction(), []
+    if not isinstance(section, dict):
+        return Compaction(), ["compaction must be a table ([compaction])"]
+    out = Compaction()
+    problems: list[str] = []
+    for name in ("effective_window_fraction", "l2_threshold"):
+        if name not in section:
+            continue
+        value = section[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 < float(value) <= 1.0:
+            problems.append(f"compaction.{name} must be a number above 0 and at most 1, not {value!r}")
+            continue
+        setattr(out, name, float(value))
+    if "keep_recent_turns" in section:
+        value = section["keep_recent_turns"]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            problems.append(f"compaction.keep_recent_turns must be a non-negative integer, not {value!r}")
+        else:
+            out.keep_recent_turns = value
+    return out, problems
+
+
 def read_file(root: Path) -> dict[str, Any]:
     """`forge.toml` as a dictionary. A missing file is normal. A malformed one
     returns `{}`: a syntax error in an optional config file must not stop a run,
@@ -249,6 +312,8 @@ def config_problems(root: Path) -> list[str]:
         problems.append(backend_problem)
     problems.extend(parse_hooks(data)[1])
     problems.extend(parse_rules(data)[1])
+    problems.extend(parse_watch(data)[1])
+    problems.extend(parse_compaction(data)[1])
     return problems
 
 
@@ -298,6 +363,8 @@ def load(root: Path) -> Settings:
         exec_backend = _exec_backend(data)[0]
     hooks, _ = parse_hooks(data)
     rules, _ = parse_rules(data)
+    watch, _ = parse_watch(data)
+    compaction, _ = parse_compaction(data)
 
     return Settings(
         root=root,
@@ -311,4 +378,6 @@ def load(root: Path) -> Settings:
         exec_backend=exec_backend,
         hooks=hooks,
         rules=rules,
+        watch=watch,
+        compaction=compaction,
     )

@@ -3,11 +3,13 @@
     python -m forge.cli -p "<prompt>" [--output-format text|json] [--model REF] [--role ROLE]
                         [--max-turns N] [--max-budget-usd X] [--max-seconds N] [--max-requests N] [--root PATH]
                         [--permission-mode plan|default|acceptEdits|auto] [--autonomy A0|A1|A2]
-                        [--backend auto|host|wsl|docker] [--session-id SID]
+                        [--backend auto|host|wsl|docker] [--session-id SID] [--watch | --no-watch]
     python -m forge.cli doctor [--root PATH]
-    python -m forge.cli resume <sid> [-p "<follow-up>"] [--root PATH]
+    python -m forge.cli resume <sid> [-p "<follow-up>"] [--root PATH] [--watch | --no-watch]
     python -m forge.cli undo [n] [--root PATH]
     python -m forge.cli checkpoints [--root PATH]
+    python -m forge.cli eval --scenarios T01,T03 --k 3 --model REF [--max-requests N] [--out report.json]
+                        [--workspaces DIR] [--root PATH]
 
 Exit codes: 0 the run ended with the model's answer; 1 the run stopped for a
 cap, an error or an exhausted chain (and `doctor` found a problem, and
@@ -22,6 +24,11 @@ is recorded in the session's first audit entry whatever the outcome. The
 run inside WSL or Docker; `Bash` runs through the selected backend. Nothing
 here reads the environment: `forge.config` and `forge.security.env` do, and
 hand over values.
+
+E3: `assemble` starts the background test watcher (section 25) when
+`forge.toml [watch] enabled` says so, or by default in an interactive
+session; `--watch`/`--no-watch` override both. The commands stop it on
+exit. `forge eval` is the G2 harness (`forge.evalharness`).
 """
 
 from __future__ import annotations
@@ -40,6 +47,7 @@ from lord.session import safe_sid
 
 from forge import __version__
 from forge.audit import Audit
+from forge.bg import Watcher
 from forge.budget import Budget
 from forge.checkpoint import CheckpointError, Checkpoints, CheckpointsUnavailable
 from forge.config import BACKENDS, AUTONOMY_LEVELS, Settings, config_problems, load
@@ -58,7 +66,7 @@ from forge.transcript import Resumed, resume
 
 PROG = "forge"
 OUTPUT_FORMATS = ("text", "json")
-COMMANDS = ("doctor", "resume", "undo", "checkpoints")
+COMMANDS = ("doctor", "resume", "undo", "checkpoints", "eval")
 EXIT_OK, EXIT_STOPPED, EXIT_USAGE = 0, 1, 2
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 #: Variables the core treats as control signals in a hook process. A child
@@ -179,16 +187,47 @@ class Session:
     transcript_path: Path | None = None
     resumed: Resumed | None = None
     checkpoints: Checkpoints | None = None
+    watcher: Watcher | None = None  # started when `watch` is true; the command stops it on exit
+    watch: bool = False
+
+    def close(self) -> None:
+        """Stop the watcher, if one runs. Safe to call twice."""
+        if self.watcher is not None:
+            self.watcher.stop()
+
+
+def watch_enabled(settings: Settings, *, interactive: bool, override: bool | None = None) -> bool:
+    """Whether the watcher runs: the flag, else `[watch] enabled`, else the
+    mode (off headless, on interactive; section 25)."""
+    if override is not None:
+        return override
+    if settings.watch is not None:
+        return settings.watch
+    return interactive
+
+
+def watch_steps(root: Path) -> Callable[[], list]:
+    """The verification steps the watcher runs, detected fresh each time
+    from the workspace's manifests (the stop gate detects the same way)."""
+    def steps() -> list:
+        from lord.config import load_config
+        from lord.index import ensure_index
+        from lord.review import detect_steps
+
+        config = load_config(root)
+        return detect_steps(root, ensure_index(config))
+    return steps
 
 
 def assemble(settings: Settings, *, model: str | None = None, sid: str | None = None,
              key_for: Callable[[str], str] = security_env.api_key, registry: Registry | None = None,
              interactive: bool = False, ask: Callable[[str, list[str]], str] | None = None,
-             probe_runner: Runner | None = None) -> Session:
+             probe_runner: Runner | None = None, watch: bool | None = None) -> Session:
     """Everything a run needs, built from `Settings`. `registry` overrides the
     loaded one (tests); `key_for` resolves credentials; `probe_runner`
-    answers the backend probes (tests script it). The first audit entry of
-    the session records the mode, the autonomy, the backend and why."""
+    answers the backend probes (tests script it); `watch` overrides the
+    configured watcher setting. The first audit entry of the session
+    records the mode, the autonomy, the backend, the watcher and why."""
     sid = check_sid(sid) if sid else new_sid()
     base_registry = registry if registry is not None else load_registry(settings.providers_path)
     restricted = restrict_registry(base_registry, settings, model=model)
@@ -207,9 +246,10 @@ def assemble(settings: Settings, *, model: str | None = None, sid: str | None = 
     if backend == "host" and autonomy == "A2":
         autonomy = "A1"
         reason += "; autonomy capped at A1 (A2 needs a sandbox)"
+    watching = watch_enabled(settings, interactive=interactive, override=watch)
     audit.append("decision", sid=sid, turn=0, action="session", mode=settings.mode, autonomy=autonomy, requested_autonomy=settings.autonomy,
                  backend=backend, requested_backend=settings.exec_backend, reason=reason, hooks=len(settings.hooks), rules=len(settings.rules),
-                 interactive=interactive)
+                 interactive=interactive, watch=watching)
     tools = default_registry()
     ctx = ToolContext(root=settings.root, sid=sid, audit=audit, runner=runner, todo=TodoStore(), shells=ShellRegistry(),
                       interactive=interactive, ask=ask, host_runner=host)
@@ -222,12 +262,19 @@ def assemble(settings: Settings, *, model: str | None = None, sid: str | None = 
     # that does not exist inside a container or a WSL distro; tell the executor
     # what the sandbox calls it so the stop gate runs the tests where the code ran.
     interpreter = {"docker": "python", "wsl": "python3"}.get(backend)
+    executor = as_executor(ctx.runner, interpreter=interpreter)
+    watcher = Watcher(settings.root, executor, steps=watch_steps(settings.root)) if watching else None
+    compaction = settings.compaction
     loop = Loop(root=settings.root, sid=sid, registry=restricted, router=router, budget=budget, audit=audit, tools=tools,
                 ctx=ctx, role=settings.role, scrubber=build_scrubber(settings.root), key_for=key_for,
                 perms=perms, hooks=hooks, checkpoints=checkpoints, transcript=resumed.transcript,
-                executor=as_executor(ctx.runner, interpreter=interpreter))
+                executor=executor, watcher=watcher, effective_window_fraction=compaction.effective_window_fraction,
+                l2_threshold=compaction.l2_threshold, keep_recent_turns=compaction.keep_recent_turns)
+    if watcher is not None:
+        watcher.start()
     return Session(settings=settings, sid=sid, registry=restricted, loop=loop, audit_path=audit_path, backend=backend,
-                   backend_reason=reason, autonomy=autonomy, transcript_path=transcript_path, resumed=resumed, checkpoints=checkpoints)
+                   backend_reason=reason, autonomy=autonomy, transcript_path=transcript_path, resumed=resumed, checkpoints=checkpoints,
+                   watcher=watcher, watch=watching)
 
 
 # --- rendering ------------------------------------------------------------------------
@@ -271,6 +318,14 @@ class TextRenderer:
             self._note(f"[system] {payload['text']}")
         elif kind == "checkpoint":
             self._note(f"[checkpoint] {payload['commit'][:12]} {payload['label']}")
+        elif kind == "compaction":
+            unit = "chars" if payload["layer"] == "L0" else "tokens"
+            extra = f" receipt {payload['receipt']}" if payload.get("receipt") else (f" ({payload['cause']})" if payload.get("cause") else "")
+            self._note(f"[compaction] {payload['layer']} {payload['before']} -> {payload['after']} {unit}{extra}")
+        elif kind == "stuck":
+            self._note(f"[stuck] rung {payload['rung']} {payload['action']} ({payload['trigger']}): {payload['message']}")
+        elif kind == "watch":
+            self._note(f"[watch] {payload['status']}: {payload['text'].split(chr(10), 1)[0][:160]}")
         elif kind == "usage":
             self._note(f"[usage] {payload['ref']} in={payload['input_tokens']} out={payload['output_tokens']} "
                        f"cached={payload['cached_input_tokens']} cost=${payload['cost_usd']:.6f} total=${payload['total_usd']:.6f}")
@@ -306,6 +361,7 @@ def outcome_json(outcome: Outcome, session: Session) -> dict[str, Any]:
         "mode": session.settings.mode,
         "autonomy": session.autonomy,
         "backend": session.backend,
+        "watch": session.watch,
     }
 
 
@@ -319,7 +375,7 @@ def _settings(args: argparse.Namespace) -> Settings:
 
 def _assemble(settings: Settings, args: argparse.Namespace, *, sid: str | None) -> Session:
     try:
-        return assemble(settings, model=args.model, sid=sid)
+        return assemble(settings, model=args.model, sid=sid, watch=getattr(args, "watch", None))
     except RegistryError as exc:
         raise UsageError(str(exc)) from None
     except BackendUnavailable as exc:
@@ -342,9 +398,13 @@ def run_prompt(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
         raise UsageError(f"session {session.sid} already has a transcript; use `resume {session.sid}` or another --session-id")
     on_event = TextRenderer(out, err) if args.output_format == "text" else (lambda kind, payload: None)
     if args.output_format == "text":
-        err.write(f"[session] {session.sid} mode={settings.mode} autonomy={session.autonomy} backend={session.backend}\n")
+        err.write(f"[session] {session.sid} mode={settings.mode} autonomy={session.autonomy} backend={session.backend} "
+                  f"watch={'on' if session.watch else 'off'}\n")
         err.flush()
-    outcome = session.loop.run(args.prompt, on_event=on_event)
+    try:
+        outcome = session.loop.run(args.prompt, on_event=on_event)
+    finally:
+        session.close()
     return _render_outcome(args, session, outcome, out)
 
 
@@ -375,8 +435,45 @@ def run_resume(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
                   + (f", {resumed.torn} torn line(s) skipped" if resumed.torn else "") + "\n")
         err.flush()
     on_event = TextRenderer(out, err) if args.output_format == "text" else (lambda kind, payload: None)
-    outcome = session.loop.run(args.prompt or "", on_event=on_event, messages=resumed.messages)
+    try:
+        outcome = session.loop.run(args.prompt or "", on_event=on_event, messages=resumed.messages)
+    finally:
+        session.close()
     return _render_outcome(args, session, outcome, out)
+
+
+def run_eval(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    """The G2 harness: `forge eval --scenarios T01,T03 --k 3 --model REF`.
+    Prints the Markdown table; `--out` also writes the JSON report."""
+    from forge import evalharness
+
+    if not args.scenarios:
+        raise UsageError("eval needs --scenarios, a comma-separated list of scenario ids such as T01,T03")
+    if not args.model:
+        raise UsageError("eval needs --model, the deployment to measure, as provider:model_key")
+    try:
+        scenarios = evalharness.parse_scenarios(args.scenarios)
+    except ValueError as exc:
+        raise UsageError(str(exc)) from None
+    k = args.k if args.k is not None else evalharness.DEFAULT_K
+    if k < 1:
+        raise UsageError(f"--k must be at least 1, got {k}")
+    settings = _settings(args)
+    try:
+        restrict_registry(load_registry(settings.providers_path), settings, model=args.model)   # an unknown --model fails before any export
+    except RegistryError as exc:
+        raise UsageError(str(exc)) from None
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"providers registry: {exc}") from None
+    progress = (lambda line: (err.write(line + "\n"), err.flush())) if args.output_format == "text" else (lambda line: None)
+    report = evalharness.run_eval(settings, scenarios=scenarios, k=k, model=args.model, workspaces=args.workspaces,
+                                  host=HostRunner(runner_env()), progress=progress)
+    if args.out is not None:
+        evalharness.write_report(report, args.out)
+        progress(f"[eval] report written to {args.out}")
+    out.write(evalharness.markdown(report) + "\n" if args.output_format == "text" else json.dumps(report, sort_keys=True) + "\n")
+    out.flush()
+    return EXIT_OK if not report["summary"]["errors"] else EXIT_STOPPED
 
 
 def _checkpoints(root: Path) -> Checkpoints:
@@ -449,6 +546,13 @@ def doctor_lines(root: Path, *, probe_runner: Runner | None = None) -> tuple[lis
                  f"caps: turns={settings.caps.turns} usd={settings.caps.usd} wall_seconds={settings.caps.wall_seconds} "
                  f"requests={settings.caps.requests or 'uncapped'}")
     lines.append(f"mode: {settings.mode}")
+    if settings.watch is None:
+        lines.append("watch: off headless, on interactive (default; [watch] enabled or --watch/--no-watch override)")
+    else:
+        lines.append(f"watch: {'on' if settings.watch else 'off'} ([watch] enabled = {str(settings.watch).lower()}; --watch/--no-watch override)")
+    compaction = settings.compaction
+    lines.append(f"compaction: effective window fraction {compaction.effective_window_fraction:g}, L2 at {compaction.l2_threshold:g}, "
+                 f"keep {compaction.keep_recent_turns} recent turn(s)")
     host = HostRunner(runner_env())
     try:
         backend, reason = detect_backend(settings.exec_backend, runner=probe_runner or host, cwd=root)
@@ -523,7 +627,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog=PROG, description="forge: the LORD engine, headless.", add_help=True)
     parser.add_argument("command", nargs="?", choices=COMMANDS,
                         help="doctor: report credentials, deployments and config; resume <sid>: continue a session; "
-                             "undo [n]: restore the n-th newest checkpoint; checkpoints: list them")
+                             "undo [n]: restore the n-th newest checkpoint; checkpoints: list them; "
+                             "eval: run the acceptance scenarios headless and report pass^k, tokens and cost")
     parser.add_argument("argument", nargs="?", help="the session id for resume, the checkpoint number for undo")
     parser.add_argument("-p", "--prompt", help="run this prompt headless and exit (with resume: a follow-up message)")
     parser.add_argument("--output-format", choices=OUTPUT_FORMATS, default="text")
@@ -538,6 +643,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--autonomy", choices=AUTONOMY_LEVELS, default=None, help="A0, A1 or A2; capped at A1 under the host backend")
     parser.add_argument("--backend", choices=BACKENDS, default=None, help="auto, host, wsl or docker (section 14)")
     parser.add_argument("--session-id", default=None, help="the session id to run under (default: a fresh forge-... id)")
+    parser.add_argument("--watch", action=argparse.BooleanOptionalAction, default=None,
+                        help="run the background test watcher (default: off headless, on interactive; [watch] in forge.toml)")
+    parser.add_argument("--scenarios", default=None, help="eval: comma-separated scenario ids, e.g. T01,T03")
+    parser.add_argument("--k", type=int, default=None, help="eval: repetitions per scenario for pass^k (default 3)")
+    parser.add_argument("--out", type=Path, default=None, help="eval: write the JSON report here")
+    parser.add_argument("--workspaces", type=Path, default=None,
+                        help="eval: directory for the exported workspaces (default: a fresh temporary directory outside the repository)")
     parser.add_argument("--root", type=Path, default=None, help="workspace root (default: the current directory)")
     parser.add_argument("--version", action="version", version=f"{PROG} {__version__}")
     return parser
@@ -561,6 +673,10 @@ def main(argv: list[str] | None = None, *, out: TextIO | None = None, err: TextI
         _positive("--max-budget-usd", args.max_budget_usd)
         _positive("--max-seconds", args.max_seconds)
         _positive("--max-requests", args.max_requests)
+        if args.command == "eval":
+            if args.prompt is not None:
+                raise UsageError("eval takes no prompt; the scenarios' prompts come from the core's acceptance module")
+            return run_eval(args, out, err)
         if args.command == "doctor":
             if args.prompt is not None:
                 raise UsageError("doctor takes no prompt")
