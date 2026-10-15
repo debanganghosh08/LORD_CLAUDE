@@ -89,6 +89,8 @@ tests/fixtures/demo_workspace/demo/data/
 
 # --- Temporary local reference clones (never part of LORD; user will delete) --
 Github_Repos_for_Inspiration/
+# Gravitas (udaysharmadev/Gravitas), cloned by the owner on 2026-10-15 for study
+Gravitas/
 
 # --- Owner's private journals: never published, never committed --------------
 # content creation.md : story/content angles for Instagram and LinkedIn
