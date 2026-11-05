@@ -15,7 +15,8 @@ and a push. A phase is never marked complete if it is not.
 | 8A | Acceptance / dogfooding | `demo/` evaluation codebase with reuse traps and a planted root-cause bug; eight-scenario test plan with oracles; scorecard; manual Antigravity/Gemini procedure; LORD baseline ground truth; evidence records; `lord acceptance` tooling |
 | 8A.1 | Remediation | evidence-driven fixes after the first live Gemini series; Baseline B (4 PASS / 4 PARTIAL / 0 FAIL, from 1 / 6 / 1) |
 | 8B | Release candidate | marker detector by syntax; clarification boundary (material assumption -> user decision at the edit); MODEL-REPORTED vs LORD-DETERMINED reconciliation; `plugin/` + runtime as one installable Antigravity plugin (validate, install, update, rollback, uninstall); demo as a separate workspace; separate-workspace acceptance |
-| 9 | Benchmarking | repeatable task suite comparing models with and without LORD on bloat, reuse, root-cause accuracy and pushback quality |
+| 9 | Cross-host model tiering | LORD's own Antigravity agents moved off `inherit` onto the cheap tier; a Claude Code adapter (`lord adapters`) installing the same discipline into `.claude/`; Gemini CLI and Codex named with verified primitives, not yet generated |
+| 10 | Benchmarking | repeatable task suite comparing models with and without LORD on bloat, reuse, root-cause accuracy and pushback quality |
 
 Later direction (conceptual, not committed): forensics, context and critic
 layers feeding a swappable model backend, followed by implementation,

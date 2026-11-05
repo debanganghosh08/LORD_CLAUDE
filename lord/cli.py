@@ -66,6 +66,7 @@ TASK_ACTIONS = ("show", "start", "assume", "ask", "resolve", "confirm", "clear")
 HANDOFF_ACTIONS = ("show", "write", "clear")
 ACCEPTANCE_ACTIONS = ("workspace", "baseline", "check", "record", "prompts")
 PLUGIN_ACTIONS = ("validate", "install", "uninstall", "rollback", "status")
+ADAPTER_ACTIONS = ("list", "install")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -171,6 +172,14 @@ def build_parser() -> argparse.ArgumentParser:
     target.add_argument("--dest", type=Path, default=None, help="any plugins directory")
     plugin.add_argument("--dry-run", action="store_true", help="report what would change; write nothing")
     plugin.add_argument("--no-cli", action="store_true", help="do not register `python -m lord` in the Python user site")
+
+    adapters = sub.add_parser("adapters", help="cross-host model-tiering adapters for other coding agents (ADR 0007): list, install")
+    _add_common(adapters)
+    adapters.add_argument("action", choices=ADAPTER_ACTIONS)
+    adapters.add_argument("--host", default="claude-code", help="target host (default: claude-code)")
+    adapters.add_argument("--target", type=Path, default=None, help="workspace to install into (default: --root)")
+    adapters.add_argument("--dry-run", action="store_true", help="report what would change; write nothing")
+    adapters.add_argument("--force", action="store_true", help="overwrite an agent file this command did not write")
     return parser
 
 
@@ -181,6 +190,8 @@ def run(args: argparse.Namespace, root: Path) -> Report:
         return run_doctor(root)
     if args.command == "plugin":
         return _plugin(args)
+    if args.command == "adapters":
+        return _adapters(args, root)
     if args.command == "acceptance":
         try:
             import lord.acceptance  # noqa: F401 - development checkouts only
@@ -344,6 +355,15 @@ def _plugin(args: argparse.Namespace) -> Report:
     if args.action == "rollback":
         return plugin.rollback(plugins_dir)
     return plugin.status(plugins_dir)
+
+
+def _adapters(args: argparse.Namespace, root: Path) -> Report:
+    from lord import adapters
+
+    if args.action == "list":
+        return adapters.list_hosts()
+    target = args.target if args.target is not None else root
+    return adapters.install(args.host, target, dry_run=args.dry_run, force=args.force)
 
 
 def _norm(path: str) -> str:

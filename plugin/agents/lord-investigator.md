@@ -5,7 +5,7 @@ tools:
   - view_file
   - grep_search
   - run_command
-model: inherit
+model: flash
 subagent: true
 mainAgent: false
 ---
