@@ -198,9 +198,9 @@ def test_hook_and_bridge_agree(repo: Path, name: str):
 # --- the derivation itself mirrors the core ----------------------------------------------------
 
 def test_shape_and_lines_mirror_the_core_write_tools(repo: Path):
-    assert lordbridge.line_count("a\nb\n") == hooks._line_count("a\nb\n") == 2
-    assert lordbridge.line_count("a\nb") == hooks._line_count("a\nb") == 2
-    assert lordbridge.line_count("") == hooks._line_count("") == 0 and lordbridge.line_count(None) == 0
+    assert lordbridge.line_count("a\nb\n") == hooks.line_count("a\nb\n") == 2
+    assert lordbridge.line_count("a\nb") == hooks.line_count("a\nb") == 2
+    assert lordbridge.line_count("") == hooks.line_count("") == 0 and lordbridge.line_count(None) == 0
     for exists in (True, False):
         assert lordbridge.edit_shape("Write", {"content": "x\ny\n"}, exists) == hooks._edit_shape("write_to_file", {"CodeContent": "x\ny\n"}, exists)
     assert lordbridge.edit_shape("Edit", {"old_string": "a", "new_string": "1\n2\n3"}, True) == \

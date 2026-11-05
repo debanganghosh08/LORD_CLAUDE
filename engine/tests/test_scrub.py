@@ -8,7 +8,7 @@ import json
 from forge.net.scrub import Scrubber, shannon_entropy
 
 ENV_SECRET = "hunter2-super-secret-value-9981"
-SK_SECRET = "sk-abcdefghijklmnopqrstuvwxyz123456"
+SK_SECRET = "sk-abcdefghijklmnopqrstuvwxyz123456"  # lord:allow-secret - a redaction-test fixture, not a real key
 HIGH_ENTROPY = "aZ9bY8cX7dW6eV5fU4gT3hS2iR1jQ0kP9lO8mN7n"
 
 
@@ -27,8 +27,8 @@ def test_bare_string_secret_is_reported_as_literal():
 
 def test_key_shaped_patterns_are_redacted_without_being_known():
     sc = Scrubber()
-    out, report = sc.scrub(f"token {SK_SECRET} used; id AKIAIOSFODNN7EXAMPLE; Authorization: Bearer abcdefghijklmnop1234 ok")
-    assert SK_SECRET not in out and "AKIAIOSFODNN7EXAMPLE" not in out and "abcdefghijklmnop1234" not in out
+    out, report = sc.scrub(f"token {SK_SECRET} used; id AKIAIOSFODNN7EXAMPLE; Authorization: Bearer abcdefghijklmnop1234 ok")  # lord:allow-secret - fixture
+    assert SK_SECRET not in out and "AKIAIOSFODNN7EXAMPLE" not in out and "abcdefghijklmnop1234" not in out  # lord:allow-secret
     assert "[redacted:pattern:sk]" in out and "[redacted:pattern:akia]" in out
     assert "Authorization: Bearer [redacted:pattern:bearer] ok" in out
     assert report.redactions == 3 and report.kinds == ["pattern:sk", "pattern:akia", "pattern:bearer"]
@@ -88,6 +88,6 @@ def test_tiny_and_empty_secrets_are_ignored():
 
 
 def test_private_key_block_is_redacted_whole():
-    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabc\n-----END RSA PRIVATE KEY-----"
+    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabc\n-----END RSA PRIVATE KEY-----"  # lord:allow-secret - fixture, not a real key
     out, report = Scrubber().scrub(f"before {pem} after")
     assert out == "before [redacted:pattern:pem] after" and report.kinds == ["pattern:pem"]

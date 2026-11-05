@@ -88,7 +88,10 @@ def _root_from(payload: dict[str, Any], fallback: Path | None) -> Path | None:
     return fallback
 
 
-def _line_count(text: Any) -> int:
+def line_count(text: Any) -> int:
+    """Lines a text blob touches; shared with the Claude Code and Codex hook
+    adapters (`lord.hooks_claude_code`, `lord.hooks_codex`) so the trivial-edit
+    threshold means the same thing on every host."""
     if not isinstance(text, str) or not text:
         return 0
     return text.count("\n") + (0 if text.endswith("\n") else 1)
@@ -112,14 +115,14 @@ def _target(root: Path, args: dict[str, Any]) -> tuple[Path | None, str]:
 def _edit_shape(tool: str, args: dict[str, Any], exists: bool) -> tuple[str, int]:
     """(shape, changed_lines): shape is new-file | rewrite | edit | unknown."""
     if tool == "write_to_file":
-        lines = _line_count(args.get("CodeContent"))
+        lines = line_count(args.get("CodeContent"))
         return ("rewrite" if exists else "new-file"), lines
     if tool == "replace_file_content":
-        return "edit", max(_line_count(args.get("TargetContent")), _line_count(args.get("ReplacementContent")))
+        return "edit", max(line_count(args.get("TargetContent")), line_count(args.get("ReplacementContent")))
     if tool == "multi_replace_file_content":
         chunks = args.get("ReplacementChunks")
         if isinstance(chunks, list):
-            total = sum(max(_line_count(c.get("TargetContent")), _line_count(c.get("ReplacementContent"))) for c in chunks if isinstance(c, dict))
+            total = sum(max(line_count(c.get("TargetContent")), line_count(c.get("ReplacementContent"))) for c in chunks if isinstance(c, dict))
             return "edit", total
         return "unknown", 0
     return "unknown", 0
@@ -182,7 +185,9 @@ def _cli_note() -> str:
 
 # --- Stop ------------------------------------------------------------------------------
 
-def _changed_code_files(root: Path) -> list[str]:
+def changed_code_files(root: Path) -> list[str]:
+    """Changed, non-deleted source/script files in the working tree; shared
+    with the Claude Code and Codex hook adapters' completion gate."""
     try:
         from lord.change_surface import git_changes
 
@@ -195,7 +200,7 @@ def decide_stop(payload: dict[str, Any], root: Path, budget_seconds: float = STO
     if payload.get("fullyIdle") is False:
         return {"_audit": "not fully idle"}
     conversation = str(payload.get("conversationId") or "default")
-    changed = _changed_code_files(root)
+    changed = changed_code_files(root)
     if not changed:
         return {"_audit": "no changed code files"}
     key = f"stop-{conversation}"
@@ -231,14 +236,23 @@ def decide_stop(payload: dict[str, Any], root: Path, budget_seconds: float = STO
         if time.time() - started > budget_seconds:
             session.save_state(root, key, {"signature": signature, "verify": cached, "continuations": continuations})
             return {"_audit": f"verification exceeded the hook budget ({cached['elapsed']}s); not blocking"}
-    if cached.get("failing"):
+    from lord import security
+
+    high_confidence = [f for f in security.scan_paths(root, changed).findings if f.severity == security.ERROR]
+    if cached.get("failing") or high_confidence:
         continuations += 1
         session.save_state(root, key, {"signature": signature, "verify": cached, "continuations": continuations})
-        lines = "; ".join(f"{f['summary']}: {' | '.join(f['tail'])}"[:300] for f in cached["failing"][:3])
+        parts = []
+        if cached.get("failing"):
+            lines = "; ".join(f"{f['summary']}: {' | '.join(f['tail'])}"[:300] for f in cached["failing"][:3])
+            parts.append(f"deterministic verification failed ({lines})")
+        if high_confidence:
+            parts.append("security scan found " + "; ".join(f.summary for f in high_confidence[:3]))
         return {
             "decision": "continue",
-            "reason": (f"LORD completion gate: deterministic verification failed ({lines}). Fix it, re-run `python -m lord verify --run`, "
-                       f"and only then report completion with its Verification block. Continuation {continuations}/{MAX_STOP_CONTINUATIONS}."),
+            "reason": (f"LORD completion gate: {' and '.join(parts)}. Fix it, re-run `python -m lord verify --run` "
+                       f"(and `python -m lord security` for the scan), and only then report completion with its Verification block. "
+                       f"Continuation {continuations}/{MAX_STOP_CONTINUATIONS}."),
         }
     session.save_state(root, key, {"signature": signature, "verify": cached, "continuations": continuations})
     warnings = [o for o in cached.get("outstanding", []) if "not executed" not in o] + list(cached.get("advisories", []))
@@ -250,7 +264,7 @@ def decide_stop(payload: dict[str, Any], root: Path, budget_seconds: float = STO
 # --- PostInvocation ---------------------------------------------------------------------
 
 def decide_post_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any]:
-    changed = _changed_code_files(root)
+    changed = changed_code_files(root)
     if not changed:
         return {"_audit": "no changed code files"}
     conversation = str(payload.get("conversationId") or "default")

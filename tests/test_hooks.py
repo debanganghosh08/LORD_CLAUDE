@@ -251,6 +251,13 @@ def test_stop_allows_when_verification_passes_and_caches_by_tree(repo: Path):
     assert time.time() - started < first / 2 or time.time() - started < 0.5, "unchanged tree must reuse the cached verification"
 
 
+def test_stop_blocks_on_a_high_confidence_secret_in_a_changed_file(repo: Path):
+    _write(repo / "leaked.py", 'TOKEN = "AKIAIOSFODNN7REALKEY"\n')
+    payload = _payload("", {}, repo, fullyIdle=True, executionNum=1)
+    out = hooks.handle("stop", payload)
+    assert out["decision"] == "continue" and "security scan" in out["reason"]
+
+
 def test_stop_does_not_block_on_advisory_signals(repo: Path):
     # untested change + TODO marker: outstanding, but no deterministic failure -> allow
     models = repo / "app" / "legacy" / "models.py"

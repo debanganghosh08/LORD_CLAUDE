@@ -1,0 +1,26 @@
+{
+  "PreToolUse": [
+    {
+      "matcher": "Write|Edit|MultiEdit",
+      "hooks": [
+        {"type": "command", "command": "python -m lord.hooks_claude_code pre-tool", "timeout": 30}
+      ]
+    }
+  ],
+  "Stop": [
+    {
+      "matcher": "*",
+      "hooks": [
+        {"type": "command", "command": "python -m lord.hooks_claude_code stop", "timeout": 600}
+      ]
+    }
+  ],
+  "SubagentStop": [
+    {
+      "matcher": "*",
+      "hooks": [
+        {"type": "command", "command": "python -m lord.hooks_claude_code subagent-stop", "timeout": 600}
+      ]
+    }
+  ]
+}

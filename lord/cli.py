@@ -59,6 +59,7 @@ COMMANDS: tuple[tuple[str, str, str | None], ...] = (
     ("brief", "one-call pre-edit synthesis: definition, callers, dependents, tests, config, consequences, reuse decision", "target"),
     ("verify", "completion check: change surface, tests covering the change, unresolved markers, project test/lint/build steps", None),
     ("context", "high-signal context for a target and intent: handoff, memory, brief, matching skills, rules", "target"),
+    ("security", "deterministic, offline security scan: secrets, disabled TLS verification, wildcard CORS, SQL string-building, tracked .env files", None),
 )
 
 MEMORY_ACTIONS = ("query", "add", "supersede", "update", "check", "list")
@@ -112,6 +113,8 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "context":
             p.add_argument("--intent", default="", help="what the task wants to achieve, in words")
             p.add_argument("--name", action="append", default=[], help="proposed new symbol name (repeatable)")
+        if name == "security":
+            p.add_argument("--scope", action="append", default=[], help="file to scan (repeatable); default: the whole tree")
 
     memory = sub.add_parser("memory", help="durable engineering memory in docs/state/memory.jsonl")
     _add_common(memory)
@@ -311,6 +314,10 @@ def run(args: argparse.Namespace, root: Path) -> Report:
             text = sys.stdin.read() if args.reconcile == "-" else Path(args.reconcile).read_text(encoding="utf-8")
             return reconcile_report(root, text)
         return verify(config, index, scope=tuple(args.scope), run=args.run, base=args.base, staged=args.staged, timeout=args.timeout)
+    if args.command == "security":
+        from lord import security
+
+        return security.scan(root, scope=list(args.scope) or None)
     if args.command == "graph":
         from lord.graph import build_graph, file_node, neighborhood, sym_node
         from lord.impact import resolve_target

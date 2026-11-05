@@ -92,6 +92,11 @@ Github_Repos_for_Inspiration/
 # Gravitas (udaysharmadev/Gravitas), cloned by the owner on 2026-10-15 for study
 Gravitas/
 
+# --- Self-test sandbox: a mini project used to drive the Claude Code hook ----
+# scripts and `lord security` with real payloads before trusting them. Never
+# part of LORD; recreate it any time with the commands in its own README.
+_selftest/
+
 # --- Owner's private journals: never published, never committed --------------
 # content creation.md : story/content angles for Instagram and LinkedIn
 # daily tracking.md   : append-only performance log with dates and times

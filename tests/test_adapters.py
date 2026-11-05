@@ -7,11 +7,13 @@ from pathlib import Path
 from lord import adapters
 
 
-def test_list_hosts_reports_claude_code_available_and_others_deferred():
+def test_list_hosts_reports_claude_code_available_and_others_not():
     report = adapters.list_hosts()
     by_name = {f.summary.split(": ", 1)[0]: f.summary for f in report.findings}
     assert "available" in by_name["claude-code"]
-    assert "deferred" in by_name["gemini-cli"]
+    # gemini-cli: the standalone product was retired; its successor (Antigravity
+    # CLI) is already covered by `lord plugin install`, not a separate adapter.
+    assert "superseded" in by_name["gemini-cli"]
     assert "deferred" in by_name["codex"]
 
 
@@ -21,6 +23,11 @@ def test_unknown_host_is_a_usage_error(tmp_path: Path):
 
 
 def test_deferred_host_errors_with_its_reason(tmp_path: Path):
+    report = adapters.install("codex", tmp_path)
+    assert report.has_errors
+
+
+def test_superseded_host_errors_with_its_reason(tmp_path: Path):
     report = adapters.install("gemini-cli", tmp_path)
     assert report.has_errors
     assert any("not generated yet" in f.summary for f in report.findings)
@@ -51,6 +58,9 @@ def test_install_writes_five_agents_settings_and_claude_md(tmp_path: Path):
         assert text.startswith("---\n")
     settings = json.loads((tmp_path / ".claude" / "settings.json").read_text(encoding="utf-8"))
     assert settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "haiku"
+    for event in ("PreToolUse", "Stop", "SubagentStop"):
+        commands = [h["command"] for item in settings["hooks"][event] for h in item["hooks"]]
+        assert any(c.startswith("python -m lord.hooks_claude_code") for c in commands)
     claude_md = (tmp_path / "CLAUDE.md").read_text(encoding="utf-8")
     assert "LORD model-tiering" in claude_md
 
@@ -67,6 +77,29 @@ def test_install_merges_settings_without_clobbering_other_keys(tmp_path: Path):
     assert settings["permissions"] == {"allow": ["Bash(git status)"]}
     assert settings["env"]["SOME_OTHER_VAR"] == "keep-me"
     assert settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "haiku"
+
+
+def test_install_appends_hooks_without_touching_the_owners_own_hook(tmp_path: Path):
+    claude_dir = tmp_path / ".claude"
+    claude_dir.mkdir()
+    (claude_dir / "settings.json").write_text(json.dumps({
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "python my_own_hook.py"}]}]},
+    }), encoding="utf-8")
+    adapters.install("claude-code", tmp_path)
+    settings = json.loads((claude_dir / "settings.json").read_text(encoding="utf-8"))
+    commands = [h["command"] for item in settings["hooks"]["PreToolUse"] for h in item["hooks"]]
+    assert "python my_own_hook.py" in commands
+    assert any(c.startswith("python -m lord.hooks_claude_code") for c in commands)
+
+
+def test_reinstall_does_not_duplicate_the_hook_entries(tmp_path: Path):
+    adapters.install("claude-code", tmp_path)
+    settings_path = tmp_path / ".claude" / "settings.json"
+    report = adapters.install("claude-code", tmp_path)
+    assert report.findings[0].summary == "0 file(s) to write"
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    commands = [h["command"] for item in settings["hooks"]["Stop"] for h in item["hooks"]]
+    assert commands.count("python -m lord.hooks_claude_code stop") == 1
 
 
 def test_invalid_existing_settings_json_is_reported_and_left_untouched(tmp_path: Path):

@@ -50,7 +50,7 @@ STOP_RULE = "lord:stop"
 
 
 def line_count(text: Any) -> int:
-    """`lord.hooks._line_count`, mirrored: lines in `text`, a trailing
+    """`lord.hooks.line_count`, mirrored: lines in `text`, a trailing
     newline not counting as one more."""
     if not isinstance(text, str) or not text:
         return 0

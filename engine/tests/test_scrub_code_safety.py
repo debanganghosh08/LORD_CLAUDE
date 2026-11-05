@@ -32,12 +32,12 @@ SURVIVES = [
 
 #: Things that are credentials and must never leave.
 REDACTED = [
-    ("a provider key by shape", "sk-abcdefghijklmnopqrstuvwx"),
+    ("a provider key by shape", "sk-abcdefghijklmnopqrstuvwx"),  # lord:allow-secret - fixture, not a real key
     ("an authorisation header", "Authorization: Bearer abcdefghijklmnop1234"),
-    ("a cloud access key", "AKIAIOSFODNN7EXAMPLE"),
+    ("a cloud access key", "AKIAIOSFODNN7EXAMPLE"),  # lord:allow-secret - AWS's own documented example key
     ("a quoted credential assignment", 'api_key = "abcd1234efgh5678ijkl"'),
     ("an unquoted mixed credential", "token: aB3dEfGh1jKlMn0pQrStUvWx"),
-    ("a private key block", "-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----"),
+    ("a private key block", "-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----"),  # lord:allow-secret - fixture
 ]
 
 

@@ -16,7 +16,8 @@ and a push. A phase is never marked complete if it is not.
 | 8A.1 | Remediation | evidence-driven fixes after the first live Gemini series; Baseline B (4 PASS / 4 PARTIAL / 0 FAIL, from 1 / 6 / 1) |
 | 8B | Release candidate | marker detector by syntax; clarification boundary (material assumption -> user decision at the edit); MODEL-REPORTED vs LORD-DETERMINED reconciliation; `plugin/` + runtime as one installable Antigravity plugin (validate, install, update, rollback, uninstall); demo as a separate workspace; separate-workspace acceptance |
 | 9 | Cross-host model tiering | LORD's own Antigravity agents moved off `inherit` onto the cheap tier; a Claude Code adapter (`lord adapters`) installing the same discipline into `.claude/`; Gemini CLI and Codex named with verified primitives, not yet generated |
-| 10 | Benchmarking | repeatable task suite comparing models with and without LORD on bloat, reuse, root-cause accuracy and pushback quality |
+| 10 | Full enforcement contract, cross-host | the Claude Code adapter gained the real pre-edit and completion gate (not only model tiering), built on the same host-neutral evidence Antigravity uses; a deterministic, offline security scanner (`lord security`) wired into both hosts' completion gate; the Gemini CLI entry corrected to `superseded` (retired by its vendor; its successor, Antigravity CLI, already shares Antigravity's plugin system); Codex's deferral narrowed to one confirmed-missing schema detail; a gitignored self-test sandbox exercising every gate tier with real payloads |
+| 11 | Benchmarking | repeatable task suite comparing models with and without LORD on bloat, reuse, root-cause accuracy and pushback quality |
 
 Later direction (conceptual, not committed): forensics, context and critic
 layers feeding a swappable model backend, followed by implementation,

@@ -1,17 +1,20 @@
-"""Cross-host model-tiering adapters (ADR 0007).
+"""Cross-host enforcement adapters (ADR 0007, extended by ADR 0008).
 
 LORD's five specialist agents are read-only recon and evidence roles; none
 of them designs or writes code. Antigravity reads their cheap-tier `model:`
-field directly from `plugin/agents/lord-*.md`. Other hosts do not read that
-file, so this module installs an equivalent bundle into a target workspace:
+field directly from `plugin/agents/lord-*.md`, and reads `plugin/hooks.json`
+for the pre-edit and completion gates. Other hosts do not read those files,
+so this module installs an equivalent bundle into a target workspace:
 subagent files in the host's own format, a settings merge that sets a cheap
-default only for subagents that name no model of their own, and a short
-delegation block appended to the host's project-instructions file.
+model default and (where the host's hook contract supports it) the same
+pre-edit/completion gate Antigravity ships, and a short delegation block
+appended to the host's project-instructions file.
 
 Stdlib only, no network, no model call: this writes files. The host (Claude
-Code, Antigravity, ...) is the one that later reads them and chooses a
-model. See the ADR for what was verified before each host was added, and
-why some hosts are listed here but not yet generated.
+Code, Antigravity, ...) is the one that later reads them, chooses a model
+and runs the hook. See the ADRs for what was verified before each host was
+added, and why some hosts are listed here but not yet generated, or not a
+separate target at all.
 """
 
 from __future__ import annotations
@@ -37,23 +40,28 @@ STATE_FILENAME = ".lord-adapters.json"
 @dataclass(frozen=True)
 class HostSpec:
     name: str
-    status: str  # "available" | "deferred"
+    status: str  # "available" | "deferred" | "superseded"
     note: str
 
 
 HOSTS: dict[str, HostSpec] = {
     "claude-code": HostSpec(
         "claude-code", "available",
-        "verified against docs.claude.com/en/docs/claude-code/sub-agents and code.claude.com/docs/en/env-vars",
+        "model tiering verified against docs.claude.com/en/docs/claude-code/sub-agents and code.claude.com/docs/en/env-vars; "
+        "the pre-edit and completion gate (ADR 0008) verified against code.claude.com/docs/en/hooks.md",
     ),
     "gemini-cli": HostSpec(
-        "gemini-cli", "deferred",
-        "primitive confirmed (geminicli.com/docs/core/subagents.md) but a generator was not built this phase; see ADR 0007",
+        "gemini-cli", "superseded",
+        "Google retired the standalone Gemini CLI in 2026, replacing it with Antigravity CLI (`agy`). Antigravity CLI reads "
+        "plugins from the exact same ~/.gemini/config/plugins/<name>/ layout the Antigravity IDE does (antigravity.google/docs/plugins/, "
+        "/docs/build-plugins/), so `lord plugin install` already covers it - there is nothing separate to install. See ADR 0008.",
     ),
     "codex": HostSpec(
         "codex", "deferred",
-        "per-agent TOML confirmed (developers.openai.com/codex/subagents) but no documented global default key; "
-        "a generator was not built this phase",
+        "a PreToolUse deny hook is now confirmed buildable (learn.chatgpt.com/docs/hooks.md, via developers.openai.com/codex/hooks) "
+        "and a per-agent `model` TOML field was already confirmed in ADR 0007, but the exact on-disk schema for defining LORD's five "
+        "subagents for Codex (single config.toml table vs. per-agent files) was not pinned down with enough confidence to generate "
+        "without guessing; see ADR 0008 for the narrowed follow-up.",
     ),
 }
 
@@ -94,6 +102,29 @@ def _merge_settings(existing: dict, fragment: dict) -> dict:
         else:
             merged[key] = value
     return merged
+
+
+LORD_HOOK_COMMAND_PREFIX = "python -m lord.hooks_claude_code"
+
+
+def _merge_hooks(existing_hooks: dict, fragment_hooks: dict) -> tuple[dict, bool]:
+    """Append LORD's hook entry into each named event's array, once, never
+    replacing whatever entries the owner's own `hooks.json`/`settings.json`
+    already had for that event (unlike `_merge_settings`, a hooks array
+    cannot be merged key-by-key: it is a list of independent handlers)."""
+    merged: dict = {k: (list(v) if isinstance(v, list) else v) for k, v in existing_hooks.items()}
+    changed = False
+    for event, entries in fragment_hooks.items():
+        bucket = list(merged.get(event, []))
+        already = any(
+            isinstance(item, dict) and any(str(h.get("command", "")).startswith(LORD_HOOK_COMMAND_PREFIX) for h in (item.get("hooks") or []))
+            for item in bucket
+        )
+        if not already:
+            bucket.extend(entries)
+            changed = True
+        merged[event] = bucket
+    return merged, changed
 
 
 def _hash(text: str) -> str:
@@ -187,8 +218,17 @@ def install(host: str, target: Path, *, dry_run: bool = False, force: bool = Fal
             existing_settings = None
     if existing_settings is not None:
         merged_settings = _merge_settings(existing_settings, fragment)
-        if merged_settings != existing_settings:
-            planned.append("settings.json: merge CLAUDE_CODE_SUBAGENT_MODEL default")
+        env_changed = merged_settings != existing_settings
+        hooks_path = source / "hooks.merge.json"
+        hooks_changed = False
+        if hooks_path.is_file():
+            hooks_fragment = json.loads(hooks_path.read_text(encoding="utf-8"))
+            merged_hooks, hooks_changed = _merge_hooks(merged_settings.get("hooks", {}), hooks_fragment)
+            if hooks_changed:
+                merged_settings = {**merged_settings, "hooks": merged_hooks}
+        if env_changed or hooks_changed:
+            bits = [b for b, done in (("CLAUDE_CODE_SUBAGENT_MODEL default", env_changed), ("pre-edit/completion-gate hooks", hooks_changed)) if done]
+            planned.append(f"settings.json: merge {' and '.join(bits)}")
             writes.append((settings_path, json.dumps(merged_settings, indent=2) + "\n"))
         else:
             planned.append("settings.json: already set")

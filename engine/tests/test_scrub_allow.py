@@ -16,7 +16,7 @@ from forge.messages import Message, ToolCall, opaque_values, to_wire
 from forge.net.scrub import Scrubber
 
 SIGNATURE = "CqgBAXgCl9F4h2sLm3rpQ9zTbV6yW1nKx0dE8cJaS7uRfGvH2iMo5tYw4qZeNb1pLk3sDj6gXa9cFmVh"  # 80 chars, letters+digits
-SECRET = "sk-realcredential0123456789abcdef"
+SECRET = "sk-realcredential0123456789abcdef"  # lord:allow-secret - a redaction-test fixture, not a real key
 
 
 def _assistant_with_signature(extra_value: str) -> Message:

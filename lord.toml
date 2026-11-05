@@ -7,4 +7,4 @@
 # of LORD, so LORD's own analysis must not see it either.
 # Temporary local reference clones (ignored by Git, deleted by the owner later);
 # LORD's inventory does not read .gitignore, so exclude them here too.
-extra_exclude_globs = ["docs/acceptance/oracles/", "tests/fixtures/demo_workspace/", "Github_Repos_for_Inspiration/", "Gravitas/"]
+extra_exclude_globs = ["docs/acceptance/oracles/", "tests/fixtures/demo_workspace/", "Github_Repos_for_Inspiration/", "Gravitas/", "_selftest/"]
