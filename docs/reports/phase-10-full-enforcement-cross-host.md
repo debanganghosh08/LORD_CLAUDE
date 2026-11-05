@@ -193,7 +193,19 @@ observed as `allow` instead of the expected `deny`, before the fix.
 
 ## 8. Commit and push
 
-Per the owner's standing authorisation in this session to push autonomously,
-this phase's commit(s) are pushed to `origin/main` immediately after the
-full suite above passes. See the follow-up push-record note for the exact
-commit hash and pre-push `git log`.
+Commit `d8b0200`. Per the owner's standing authorisation in this session to
+push autonomously ("push the codes to GitHub... automatically... without my
+manual help all the time"), pushed to `origin/main` immediately after the
+full suite above passed (core: exit 0; engine: exit 0, run together as one
+background job for the final confirmation). `git log --oneline -3` before
+the push:
+
+```
+d8b0200 Phase 10: the full enforcement contract for Claude Code, a deterministic security layer, and a corrected cross-host record
+7e5455f docs: add a public user guide, honestly scored against the stated vision
+ee986ef docs: record Phase 9 commit hash and push plan
+```
+
+No `Co-Authored-By: Claude` trailer, consistent with the owner's instruction
+from the previous phase (`docs/reports/phase-9-cross-host-model-tiering.md`
+section 8).
