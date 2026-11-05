@@ -131,8 +131,26 @@ reasoning and the alternative offered to the owner.
 
 ## 9. Commit and push
 
-This phase's commit, and the push of it together with the eight
-previously-held-back commits (the engine phases E0-E3 and the Gravitas
-study), are recorded in a short follow-up to this report after both
-complete, matching this project's own convention (see the Phase 5 and
-Phase 7 reports for the precedent).
+Commit `df0350c`. Pushed to `origin/main` together with the nine commits
+that preceded it and were held back pending explicit push authorisation
+(the engine phases E0-E3, the Gravitas study, and this one) - the owner
+gave that authorisation in this session ("push the codes to GitHub...
+autonomously"). `git log --oneline -10` before the push:
+
+```
+df0350c Phase 9: cross-host model tiering, a Claude Code adapter, and the research record behind it
+ac675a8 Study: Gravitas audited against the LORD plugin; reference clone ignored
+4427ea1 Phase E3: edit and resilience, the end of the authorised subset
+a06530a Phase E2: safety and permissions, both providers live end to end
+1c54b3e Engine: first complete live run, and a bounded wait for per-minute token windows
+9f51334 Engine: first live keys, free-tier discipline as code, and tool-call metadata passthrough
+4c1a06d Phase E1: the headless core, and the contract written before it
+64df6f6 Phase E0: engine foundations and the enforced core boundary
+4a17557 docs: approved engine plan, v2 plan, project brief and diagram pack
+718e3f4 Phase 8B: release candidate hardening and the portable Antigravity plugin
+```
+
+This is the only commit in that set made under the owner's instruction to
+stop adding the `Co-Authored-By: Claude ...` trailer; every commit above
+it already carries that trailer and was not rewritten (see the handover
+message for why).
