@@ -125,6 +125,7 @@ lord.toml           optional per-project configuration (exclusions)
 
 ## Documentation
 
+- [User guide](docs/USER_GUIDE.md): what's built vs. not, honestly scored; install and day-to-day usage; what the "safer" and "cheaper" claims actually rest on
 - [Architecture](docs/ARCHITECTURE.md): layers, boundaries, interfaces, state model, limitations
 - [Install](docs/INSTALL.md): plugin install, update, rollback, uninstall; global vs workspace state
 - [Roadmap](docs/ROADMAP.md): phases 1-9
