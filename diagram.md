@@ -15,7 +15,7 @@ timeline
         Sep 2026 (pre) : AGENTS.md + CLAUDE.md + GEMINI.md identical copies
                        : 4 rule files + 1 workflow
                        : FAILURE copies drift -> ADR 0002
-    section v1  Antigravity harness (SHIPPED 0.2.0rc1)
+    section v1  Antigravity harness (0.2.0rc1, released later as 0.2.0)
         20 Sep : P1 Foundation boundary doctor contract 54 tests
                : P2 Forensics ast + js/ts heuristic index def refs related deps
                : P3 Reuse ladder duplicates change-surface bloat signal

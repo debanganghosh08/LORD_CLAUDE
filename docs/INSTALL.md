@@ -1,12 +1,39 @@
-# Installing LORD (Antigravity plugin)
+# Installing LORD
+
+Nothing in LORD installs itself, and nothing needs an API key. After the
+download, nothing needs network access.
+
+Requirements: Python 3.11+ on `PATH` as `python`, and Git.
+
+| You use | Do this |
+| --- | --- |
+| OpenAI Codex | Install the package (below), then follow the [Codex guide](adapters/codex.md) |
+| Claude Code | Install the package (below), then follow the [Claude Code guide](adapters/claude-code.md) |
+| Google Antigravity | Clone the repository, then follow [Antigravity](#antigravity) on this page |
+| No agent, only the commands | Install the package (below) |
+
+## The package
+
+```
+git clone https://github.com/debanganghosh08/LORD_CLAUDE.git
+python -m pip install ./LORD_CLAUDE
+python -m lord doctor
+```
+
+To update: `git pull` in the clone, then the same `pip install` again. To
+remove: `python -m pip uninstall lord-harness`. Remove the adapter files from
+your projects first; the host guides list them.
+
+`pipx` and `uv tool` installs are not supported for the adapters yet: the
+hooks run `python -m lord...`, which those tools keep out of reach.
+
+# Antigravity
 
 LORD ships as one Antigravity plugin built from this repository. Installing
-it is your action: it changes your user-level Antigravity customisations.
-Nothing in LORD installs itself, and nothing needs an API key or network
-access.
-
-Requirements: Python 3.11+ on `PATH` as `python` (the hooks run
-`python -m lord_hook ...`), Git, a local clone of this repository.
+it changes your user-level Antigravity customisations. The hooks run
+`python -m lord_hook ...` from the plugin's own copy of the runtime, so the
+pip install above is not needed. If you did install the package, add
+`--no-cli` to the install command: `python -m lord` already works.
 
 ## What is installed where
 

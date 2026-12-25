@@ -1,26 +1,24 @@
 {
-  "doing": "Phase 8B release candidate (0.2.0rc1): hardened, packaged as one Antigravity plugin, demo moved to a separate workspace; live separate-workspace test pending the user's global install",
+  "doing": "0.2.0 release: OpenAI Codex adapter, CI on Windows and Ubuntu, packaging fixed, README and guides rewritten for newcomers",
   "done": [
-    "Marker detector by syntax (lord/markers.py); LORD verify on itself VERIFIED",
-    "Clarification boundary: open question denies every code edit; unconfirmed material assumption makes the next edit an ask; decision state and confirmation source",
-    "Verification record + reconcile (MODEL-REPORTED vs LORD-DETERMINED); Stop reuses a fresh record",
-    "plugin/ + lord plugin validate/install/rollback/uninstall/status; acceptance.py never ships",
-    "Demo template in tests/fixtures/demo_workspace; lord acceptance workspace --out; --workspace/--reply; basis labels",
-    "255 tests pass; separate-workspace rehearsal 15/15 outside the IDE"
+    "Codex adapter: both gates, five agents, 'ask' mapped to deny with a reason (ADR 0009); three short live codex exec runs on Windows",
+    "Claude Code gate no longer answers allow, so the user's own permission prompt stays in force",
+    "The wheel carries the plugin files; install tested from a fresh clone in a new virtual environment",
+    "CI runs core, engine and the built wheel on Windows and Ubuntu, Python 3.11 and 3.15"
   ],
   "remaining": [
-    "User: python -m lord plugin install --global, then manual guide sections 1-3 (infrastructure gate) in the Antigravity IDE",
-    "If the gate passes: T01, T03, T04, T05, T08 as series C with Gemini, recorded with --workspace and --reply",
-    "Unverified: plugin hook cwd in the IDE, whether the IDE shows an ask reason, plugin agents in the IDE"
+    "Not tested live: Claude Code hooks, the packaged Antigravity plugin, Codex hook approval through /hooks, Codex IDE and desktop, macOS",
+    "Missing: lord adapters uninstall; support for pipx and uv tool installs; a benchmark (Phase 12)"
   ],
   "decided": [
-    "hooks.json stays python -m lord_hook <event> (no quotes, no absolute path); the LORD repo has no .agents adapter (ADR 0003)"
+    "Codex hooks cannot ask, so LORD denies and says what to do (ADR 0009)",
+    "Not on PyPI yet; install from the repository or the GitHub release"
   ],
   "next": [
-    "Run docs/acceptance/MANUAL-ANTIGRAVITY-GEMINI.md sections 1-3 and report the probe's hook-log line"
+    "Run the Claude Code adapter in one live session and record the result"
   ],
-  "verification": "python -m pytest: 255 passed; lord verify --run: VERIFIED; demo 37 passed; oracle on unmodified demo FAIL (expected)",
-  "updated": "2026-09-30",
+  "verification": "Clean clone on Windows: core 387 passed, engine 1042 passed and 1 skipped; Linux with CI set: core 390 passed, engine 1040 passed; see docs/reports/phase-11-codex-adapter-and-release.md",
+  "updated": "2026-12-25",
   "branch": "main",
-  "commit": "065e257"
+  "commit": "20e3333"
 }

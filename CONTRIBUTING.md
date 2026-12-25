@@ -4,6 +4,28 @@ LORD is the first repository whose engineering health LORD cares about. Every
 change here must satisfy the same contract LORD imposes on other codebases:
 explore first, reuse first, minimal correct diff, verify before completion.
 
+## Quick start
+
+You need Python 3.11 or newer and Git. The tests need `pytest` and nothing else.
+
+```
+git clone https://github.com/debanganghosh08/LORD_CLAUDE.git
+cd LORD_CLAUDE
+python -m pip install "pytest>=8"
+python -m pytest                      # the core: lord/ and plugin/ (about 5 minutes on Windows)
+cd engine && python -m pytest         # only if you changed engine/ or something it imports
+```
+
+1. Pick an issue, or open one first if the change is large.
+2. Look before you edit: `python -m lord reuse "<behaviour>"` for new code,
+   `python -m lord brief <symbol or file>` for a change.
+3. Add a test that fails without your change.
+4. Run `python -m lord verify --run`, then open a pull request. CI runs both suites on
+   Windows and Ubuntu.
+
+Say in the pull request what you did not test. The phase checkpoint further down is for
+the maintainer.
+
 ## Project boundary
 
 The only LORD directory is the repository root that contains this file. Nothing

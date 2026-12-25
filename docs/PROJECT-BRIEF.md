@@ -7,7 +7,8 @@ files as of 6 October 2026. Where something is unproven, it says so; that
 honesty is part of the project.
 
 Author and owner: Debangan Ghosh. Repository: github.com/debanganghosh08/LORD_CLAUDE
-(branch `main`, licence MIT). Version at the time of writing: 0.2.0rc1.
+(branch `main`, licence MIT). Version at the time of writing: 0.2.0rc1
+(0.2.0 followed on 25 December 2026; see `CHANGELOG.md`).
 
 ---
 
