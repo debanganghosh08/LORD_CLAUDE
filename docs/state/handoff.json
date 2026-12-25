@@ -17,8 +17,8 @@
   "next": [
     "Run the Claude Code adapter in one live session and record the result"
   ],
-  "verification": "Clean clone on Windows: core 387 passed, engine 1042 passed and 1 skipped; Linux with CI set: core 390 passed, engine 1040 passed; see docs/reports/phase-11-codex-adapter-and-release.md",
+  "verification": "0.2.0 at 2fe82a1, clean clone on Windows: core 393 passed, engine 1042 passed and 1 skipped, lord verify --run VERIFIED; CI green on Windows and Ubuntu; see docs/reports/phase-11-codex-adapter-and-release.md",
   "updated": "2026-12-25",
   "branch": "main",
-  "commit": "20e3333"
+  "commit": "2fe82a1"
 }

@@ -57,20 +57,21 @@ New: reading an `apply_patch` body, the five TOML agents, the "ask" mapping.
 | Baseline `33b15fe`, Windows, Python 3.13 | 345 passed | 1042 passed, 1 skipped |
 | `0a30184`, clean clone, Windows, Python 3.13 | 387 passed | 1042 passed, 1 skipped |
 | `342c44a`, Linux (WSL Ubuntu), Python 3.12, `CI` set | 390 passed, 3 skipped | 1040 passed, 3 skipped |
+| `2fe82a1` (0.2.0), clean clone, Windows, Python 3.13 | 393 passed | 1042 passed, 1 skipped |
 
 No test failed in these runs. The skips are tests that need Windows, or a Docker image
 that is not on the machine.
 
 First CI run, on `0a30184`: core and wheel jobs passed, all four engine jobs failed
-(defect 4). Later runs: see the
+(defect 4). After the fix, all ten jobs passed on `342c44a` and on `2fe82a1`. Later runs: see the
 [Actions page](https://github.com/debanganghosh08/LORD_CLAUDE/actions).
 
 **Live Codex runs.** Three short `codex exec` sessions on Windows with CLI 0.177.1, in a
 throwaway project:
 
-1. The agent was told to add a file directly. The gate denied the patch, the agent ran
-   `lord reuse`, tried again, and the edit was accepted. It had been shown a similar
-   function and still wrote its own.
+1. The agent was told to add a file directly, and to follow the message if a hook blocked
+   it. The gate denied the patch, the agent ran `lord reuse`, tried again, and the edit was
+   accepted. It had been shown a similar function and still wrote its own.
 2. The agent delegated a search to a sub-agent and answered correctly. The event log
    does not say which agent ran, so this does not prove LORD's own agent was used.
 3. Codex listed all five LORD agents. A planted `verify=False` in a changed file stopped
@@ -79,8 +80,11 @@ throwaway project:
 These runs used `--dangerously-bypass-hook-trust`, because hook approval is interactive.
 The owner's own Codex configuration had the same checksums before and after.
 
+`python -m lord verify --run` on `2fe82a1`: VERIFIED.
+
 **Install steps.** The README steps were followed from a fresh clone of the GitHub
-repository in a new virtual environment.
+repository in a new virtual environment. The built wheel and sdist were each installed in
+their own environment and used from another project. `twine check` passes for both.
 
 ## 6. Classification
 

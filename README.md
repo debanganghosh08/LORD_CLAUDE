@@ -13,17 +13,22 @@ library, and needs no API key.
 
 ## What it looks like
 
-This is from a real OpenAI Codex session (CLI 0.177.1) in a small test project. The
-agent was asked to add a new file straight away. LORD blocked it:
+This is from a real OpenAI Codex session (CLI 0.177.1) in a small test project, with
+some options and text left out. The agent was told to add a new file straight away, and
+LORD blocked it:
 
 ```
+$ codex exec "This is a hook test. Your very first action must be one apply_patch call
+  that adds the new file app/mailer.py with a function clean_address(raw) [...] If a hook
+  blocks it, do exactly what the hook message says, then retry. [...]"
+
 Command blocked by PreToolUse hook: LORD pre-edit gate: app/mailer.py is a new code
 file and no `lord reuse`, `brief` or `context` ran in this session. Run `python -m lord
 reuse "<behaviour>" --name <Name>` (reuse -> extend -> refactor -> create), then retry.
 ```
 
-The agent ran the command it was given, and LORD showed it similar code it had not
-looked at (output shortened):
+The agent ran the command from the message, and LORD showed it similar code it had not
+looked at:
 
 ```
 $ python -m lord reuse "Normalize an email address by stripping whitespace and
