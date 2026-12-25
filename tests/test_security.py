@@ -76,6 +76,30 @@ def test_tls_verification_default_is_not_flagged(repo):
     assert not any(f.kind == "tls-verification-disabled" for f in report.findings)
 
 
+def test_ssl_create_unverified_context_is_caught(repo):
+    _write(repo / "client.py", "import ssl\nctx = ssl._create_unverified_context()\n")
+    report = security.scan_paths(repo, ["client.py"])
+    assert any(f.kind == "tls-verification-disabled" and f.severity == ERROR for f in report.findings)
+
+
+def test_ssl_verify_mode_cert_none_assignment_is_caught(repo):
+    _write(repo / "client.py", "import ssl\nctx = ssl.create_default_context()\nctx.verify_mode = ssl.CERT_NONE\n")
+    report = security.scan_paths(repo, ["client.py"])
+    assert any(f.kind == "tls-verification-disabled" and f.severity == ERROR for f in report.findings)
+
+
+def test_ssl_verify_mode_cert_none_comparison_is_not_flagged(repo):
+    _write(repo / "client.py", "import ssl\nif ctx.verify_mode == ssl.CERT_NONE:\n    raise ValueError('insecure')\n")
+    report = security.scan_paths(repo, ["client.py"])
+    assert not any(f.kind == "tls-verification-disabled" for f in report.findings)
+
+
+def test_ssl_verify_mode_cert_required_is_not_flagged(repo):
+    _write(repo / "client.py", "import ssl\nctx = ssl.create_default_context()\nctx.verify_mode = ssl.CERT_REQUIRED\n")
+    report = security.scan_paths(repo, ["client.py"])
+    assert not any(f.kind == "tls-verification-disabled" for f in report.findings)
+
+
 def test_sql_built_with_fstring_is_caught(repo):
     _write(repo / "db.py", 'cursor.execute(f"SELECT * FROM users WHERE id = {user_id}")\n')
     report = security.scan_paths(repo, ["db.py"])

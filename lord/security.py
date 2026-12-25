@@ -54,6 +54,7 @@ RULES: tuple[Rule, ...] = (
         "fail closed instead (raise or exit) when the environment variable is unset; a literal fallback is a secret in disguise."),
     Rule("tls-verification-disabled", re.compile(
         r"verify\s*=\s*False|rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]?0|InsecureSkipVerify\s*:\s*true"
+        r"|ssl\._create_unverified_context\s*\(|verify_mode\s*(?<![=!<>])=(?!=)\s*(?:ssl\.)?CERT_NONE"
     ), "TLS/certificate verification is disabled", ERROR, CONFIRMED,
         "remove the override; if a specific CA is the real problem, pin that CA instead of disabling verification."),
     Rule("sql-string-building", re.compile(
