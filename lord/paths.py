@@ -8,6 +8,7 @@ place where that boundary is defined.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -100,6 +101,36 @@ def safe_join(root: Path, relative: str | Path) -> Path:
     if not is_within(candidate, root):
         raise BoundaryError(f"{relative!s} resolves outside workspace root {root}")
     return candidate
+
+
+# What `pwd` prints in Git Bash / MSYS (`/c/Users/me/project`). On Windows
+# `Path` reads the leading `/` as "root of the current drive" and keeps the
+# drive letter as a directory name, so the path silently does not exist.
+_MSYS_DRIVE_PATH = re.compile(r"^/([A-Za-z])(/.*)?$")
+
+
+def native_path(raw: str) -> str:
+    """`raw` with a Git Bash drive path rewritten for Windows; unchanged elsewhere."""
+    match = _MSYS_DRIVE_PATH.match(raw) if os.name == "nt" else None
+    return f"{match.group(1).upper()}:{match.group(2) or '/'}" if match else raw
+
+
+def workspace_target(root: Path, raw: str, base: Path | None = None) -> tuple[Path | None, str]:
+    """(resolved path, workspace-relative posix) for a path an agent supplied,
+    or (None, raw) when it is empty, cannot be resolved or lies outside `root`.
+    A relative path is taken from `base` (default `root`); both separators are
+    accepted on every platform, because models write either."""
+    if not raw:
+        return None, ""
+    text = native_path(raw) if os.name == "nt" else raw.replace("\\", "/")
+    path = Path(text)
+    try:
+        full = (path if path.is_absolute() else (base or root) / path).resolve()
+    except (OSError, RuntimeError):
+        return None, raw
+    if not is_within(full, root):
+        return None, raw
+    return full, to_rel_posix(full, root)
 
 
 def to_rel_posix(path: Path, root: Path) -> str:

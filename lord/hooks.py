@@ -33,12 +33,15 @@ import re
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from lord import session
 from lord.config import load_config
-from lord.gate import EVIDENCE_WINDOW_SECONDS, TRIVIAL_EDIT_LINES, decide_edit, is_code  # noqa: F401 - re-exported constants
-from lord.paths import is_within
+from lord.gate import (  # noqa: F401 - the constants and helpers are re-exported
+    EVIDENCE_WINDOW_SECONDS, MAX_STOP_CONTINUATIONS, STOP_VERIFY_BUDGET_SECONDS, TRIVIAL_EDIT_LINES,
+    changed_code_files, decide_completion, decide_edit, is_code, line_count,
+)
+from lord.paths import workspace_target
 
 EVENTS = ("pre-tool", "post-tool", "pre-invocation", "post-invocation", "stop")
 WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content")
@@ -50,8 +53,6 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "post-invocation": {},
     "stop": {},
 }
-MAX_STOP_CONTINUATIONS = 2
-STOP_VERIFY_BUDGET_SECONDS = 540
 
 NUDGE = (
     "LORD: this workspace gates code edits. Before the first edit of a code file run "
@@ -88,30 +89,6 @@ def _root_from(payload: dict[str, Any], fallback: Path | None) -> Path | None:
     return fallback
 
 
-def line_count(text: Any) -> int:
-    """Lines a text blob touches; shared with the Claude Code and Codex hook
-    adapters (`lord.hooks_claude_code`, `lord.hooks_codex`) so the trivial-edit
-    threshold means the same thing on every host."""
-    if not isinstance(text, str) or not text:
-        return 0
-    return text.count("\n") + (0 if text.endswith("\n") else 1)
-
-
-def _target(root: Path, args: dict[str, Any]) -> tuple[Path | None, str]:
-    raw = str(args.get("TargetFile") or args.get("AbsolutePath") or "")
-    if not raw:
-        return None, ""
-    path = Path(raw)
-    full = (path if path.is_absolute() else root / path)
-    try:
-        full = full.resolve()
-    except OSError:
-        return None, raw
-    if not is_within(full, root):
-        return None, raw
-    return full, full.relative_to(root.resolve()).as_posix()
-
-
 def _edit_shape(tool: str, args: dict[str, Any], exists: bool) -> tuple[str, int]:
     """(shape, changed_lines): shape is new-file | rewrite | edit | unknown."""
     if tool == "write_to_file":
@@ -138,7 +115,7 @@ def decide_pre_tool(payload: dict[str, Any], root: Path, now: float | None = Non
     args = tool_call.get("args") or {}
     if tool not in WRITE_TOOLS:
         return {"decision": "allow", "_audit": f"{tool or '?'}: not a write tool"}
-    full, rel = _target(root, args)
+    full, rel = workspace_target(root, str(args.get("TargetFile") or args.get("AbsolutePath") or ""))
     if full is None:
         return {"decision": "allow", "_audit": f"{tool}: target {rel!r} outside workspace or missing"}
     exists = full.is_file()
@@ -185,80 +162,15 @@ def _cli_note() -> str:
 
 # --- Stop ------------------------------------------------------------------------------
 
-def changed_code_files(root: Path) -> list[str]:
-    """Changed, non-deleted source/script files in the working tree; shared
-    with the Claude Code and Codex hook adapters' completion gate."""
-    try:
-        from lord.change_surface import git_changes
-
-        return [c.path for c in git_changes(root) if c.kind in ("source", "script") and c.status != "D"]
-    except Exception:  # noqa: BLE001
-        return []
-
-
 def decide_stop(payload: dict[str, Any], root: Path, budget_seconds: float = STOP_VERIFY_BUDGET_SECONDS, run_steps: bool = True) -> dict[str, Any]:
+    """Antigravity adapter over the host-neutral completion gate: `continue`
+    is this host's word for "keep working"."""
     if payload.get("fullyIdle") is False:
         return {"_audit": "not fully idle"}
-    conversation = str(payload.get("conversationId") or "default")
-    changed = changed_code_files(root)
-    if not changed:
-        return {"_audit": "no changed code files"}
-    key = f"stop-{conversation}"
-    state = session.load_state(root, key)
-    continuations = int(state.get("continuations", 0))
-    if continuations >= MAX_STOP_CONTINUATIONS:
-        return {"_audit": f"continuation cap reached ({continuations}); allowing"}
-
-    signature = session.tree_signature(root)
-    cached = state.get("verify") if state.get("signature") == signature else None
-    if cached is None:
-        # the agent already ran `lord verify --run` on exactly this tree: reuse
-        # that fact instead of running the suite a second time
-        recorded = session.load_verification(root)
-        if recorded.get("fresh") and recorded.get("ran"):
-            cached = {k: recorded.get(k) for k in ("verdict", "outstanding", "advisories", "step_results", "failing", "bloat_level", "assumptions")}
-            cached["reused"] = True
-    if cached is None:
-        from lord.index import ensure_index
-        from lord.review import verify
-
-        config = load_config(root)
-        started = time.time()
-        report = verify(config, ensure_index(config), run=run_steps, timeout=int(max(30, budget_seconds - 30)))
-        meta = report.to_dict()["meta"]
-        failing = [f for f in report.findings if f.kind == "verification-step" and f.severity == "error"]
-        cached = {
-            "verdict": meta.get("verdict"), "outstanding": meta.get("outstanding", []), "advisories": meta.get("advisories", []), "step_results": meta.get("step_results", {}),
-            "failing": [{"summary": f.summary, "tail": f.evidence[-3:]} for f in failing],
-            "bloat_level": meta.get("bloat_level"), "elapsed": round(time.time() - started, 1),
-            "assumptions": meta.get("unconfirmed_material", []),
-        }
-        if time.time() - started > budget_seconds:
-            session.save_state(root, key, {"signature": signature, "verify": cached, "continuations": continuations})
-            return {"_audit": f"verification exceeded the hook budget ({cached['elapsed']}s); not blocking"}
-    from lord import security
-
-    high_confidence = [f for f in security.scan_paths(root, changed).findings if f.severity == security.ERROR]
-    if cached.get("failing") or high_confidence:
-        continuations += 1
-        session.save_state(root, key, {"signature": signature, "verify": cached, "continuations": continuations})
-        parts = []
-        if cached.get("failing"):
-            lines = "; ".join(f"{f['summary']}: {' | '.join(f['tail'])}"[:300] for f in cached["failing"][:3])
-            parts.append(f"deterministic verification failed ({lines})")
-        if high_confidence:
-            parts.append("security scan found " + "; ".join(f.summary for f in high_confidence[:3]))
-        return {
-            "decision": "continue",
-            "reason": (f"LORD completion gate: {' and '.join(parts)}. Fix it, re-run `python -m lord verify --run` "
-                       f"(and `python -m lord security` for the scan), and only then report completion with its Verification block. "
-                       f"Continuation {continuations}/{MAX_STOP_CONTINUATIONS}."),
-        }
-    session.save_state(root, key, {"signature": signature, "verify": cached, "continuations": continuations})
-    warnings = [o for o in cached.get("outstanding", []) if "not executed" not in o] + list(cached.get("advisories", []))
-    if cached.get("assumptions"):
-        warnings.append(f"unconfirmed material assumptions: {len(cached['assumptions'])}")
-    return {"_audit": f"verdict {cached.get('verdict')}; advisory: {warnings}" if warnings else f"verdict {cached.get('verdict')}"}
+    result = decide_completion(root, str(payload.get("conversationId") or "default"), budget_seconds=budget_seconds, run_steps=run_steps)
+    if result["decision"] == "block":
+        return {"decision": "continue", "reason": result["reason"]}
+    return {"_audit": result["_audit"]}
 
 
 # --- PostInvocation ---------------------------------------------------------------------
@@ -303,39 +215,60 @@ def decide_post_invocation(payload: dict[str, Any], root: Path) -> dict[str, Any
 
 # --- dispatch ---------------------------------------------------------------------------
 
+def guarded(event: str, tool: str, root: Path, default: dict[str, Any], decide: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Run one decider for any host: an internal error becomes `default`, the
+    outcome goes to the hook log, and `_audit` never reaches the host."""
+    started = time.time()
+    try:
+        result = decide()
+        outcome = "ok"
+    except Exception as exc:  # noqa: BLE001 - a LORD bug must never block the user's work
+        result = {**default, "_audit": f"internal error, defaulted: {type(exc).__name__}: {exc}"}
+        outcome = "error"
+    audit = result.pop("_audit", "")
+    nested = result.get("hookSpecificOutput") or {}   # Claude Code and Codex nest the edit decision
+    session.hook_log(root, {
+        "event": event, "tool": tool,
+        "decision": nested.get("permissionDecision") or result.get("decision") or ("inject" if result.get("injectSteps") else "allow"),
+        "reason": nested.get("permissionDecisionReason") or result.get("reason", ""),
+        "audit": audit, "outcome": outcome, "ms": int((time.time() - started) * 1000), "cwd": os.getcwd(),
+    })
+    return result
+
+
+def answer(default: dict[str, Any], stdin: str | None, handler: Callable[[dict[str, Any]], dict[str, Any]]) -> int:
+    """The process side of a hook on any host: one JSON object in, one out,
+    always exit 0. A hook started from inside a hook answers the default."""
+    if os.environ.get("LORD_HOOK_ACTIVE") == "1":
+        sys.stdout.write(json.dumps(default))
+        return 0
+    os.environ["LORD_HOOK_ACTIVE"] = "1"
+    try:
+        raw = stdin if stdin is not None else sys.stdin.read()
+        payload = json.loads(raw) if raw and raw.strip() else {}
+        result = handler(payload if isinstance(payload, dict) else {})
+    except Exception:  # noqa: BLE001
+        result = default
+    sys.stdout.write(json.dumps(result))
+    sys.stdout.flush()
+    return 0
+
+
 def handle(event: str, payload: dict[str, Any], root: Path | None = None, now: float | None = None, budget_seconds: float = STOP_VERIFY_BUDGET_SECONDS, run_steps: bool = True) -> dict[str, Any]:
     """Return the JSON to emit for `event`. Never raises; never leaves `_audit`
     in the output. The permissive default is returned on any internal error."""
     default = dict(DEFAULTS.get(event, {}))
-    started = time.time()
     resolved = _root_from(payload, root)
-    if os.environ.get("LORD_HOOKS_DISABLED") == "1" or event not in EVENTS:
+    if os.environ.get("LORD_HOOKS_DISABLED") == "1" or event not in EVENTS or resolved is None:
         return default
-    if resolved is None:
-        return default
-    try:
-        if event == "pre-tool":
-            result = decide_pre_tool(payload, resolved, now)
-        elif event == "pre-invocation":
-            result = decide_pre_invocation(payload, resolved)
-        elif event == "stop":
-            result = decide_stop(payload, resolved, budget_seconds=budget_seconds, run_steps=run_steps)
-        elif event == "post-invocation":
-            result = decide_post_invocation(payload, resolved)
-        else:
-            result = dict(default)
-        outcome = "ok"
-    except Exception as exc:  # noqa: BLE001 - a LORD bug must never block the user's work
-        result = dict(default)
-        result["_audit"] = f"internal error, defaulted: {type(exc).__name__}: {exc}"
-        outcome = "error"
-    audit = result.pop("_audit", "")
+    deciders: dict[str, Callable[[], dict[str, Any]]] = {
+        "pre-tool": lambda: decide_pre_tool(payload, resolved, now),
+        "pre-invocation": lambda: decide_pre_invocation(payload, resolved),
+        "stop": lambda: decide_stop(payload, resolved, budget_seconds=budget_seconds, run_steps=run_steps),
+        "post-invocation": lambda: decide_post_invocation(payload, resolved),
+    }
     tool = (payload.get("toolCall") or {}).get("name", "")
-    session.hook_log(resolved, {
-        "event": event, "tool": tool, "decision": result.get("decision", "") or ("inject" if result.get("injectSteps") else "allow"),
-        "reason": result.get("reason", ""), "audit": audit, "outcome": outcome, "ms": int((time.time() - started) * 1000), "cwd": os.getcwd(),
-    })
-    return result
+    return guarded(event, tool, resolved, default, deciders.get(event, lambda: dict(default)))
 
 
 def main(argv: list[str] | None = None, stdin: str | None = None, root: Path | None = None) -> int:
@@ -349,18 +282,4 @@ def main(argv: list[str] | None = None, stdin: str | None = None, root: Path | N
         except (IndexError, ValueError):
             pass
     default = DEFAULTS.get(event, {"decision": "allow"} if event == "pre-tool" else {})
-    if os.environ.get("LORD_HOOK_ACTIVE") == "1":
-        sys.stdout.write(json.dumps(default))
-        return 0
-    os.environ["LORD_HOOK_ACTIVE"] = "1"
-    try:
-        raw = stdin if stdin is not None else sys.stdin.read()
-        payload = json.loads(raw) if raw and raw.strip() else {}
-        if not isinstance(payload, dict):
-            payload = {}
-        result = handle(event, payload, root=root, budget_seconds=budget)
-    except Exception:  # noqa: BLE001
-        result = default
-    sys.stdout.write(json.dumps(result))
-    sys.stdout.flush()
-    return 0
+    return answer(default, stdin, lambda payload: handle(event, payload, root=root, budget_seconds=budget))

@@ -3,8 +3,8 @@
 `pre_edit` is `lord.gate.decide_edit` for a `Write` or `Edit`, with the
 shape and line count derived exactly as `lord.hooks._edit_shape` derives
 them for the Antigravity write tools (`Write` is `write_to_file`, `Edit` is
-`replace_file_content`), the target resolved as `lord.hooks._target`
-resolves it, and the same `is_code` check in front, so the engine and the
+`replace_file_content`), the target resolved by the same
+`lord.paths.workspace_target`, and the same `is_code` check in front, so the engine and the
 IDE hook reach the same decision from the same evidence. The session id is
 `ctx.sid`, so the evidence consulted is this conversation's (what the `Lord`
 tool recorded under `.lord/session/s/<sid>/`).
@@ -38,7 +38,7 @@ from lord.change_surface import git_changes
 from lord.config import load_config
 from lord.gate import SHAPES, decide_edit, is_code
 from lord.hooks import MAX_STOP_CONTINUATIONS, STOP_VERIFY_BUDGET_SECONDS
-from lord.paths import is_within
+from lord.paths import workspace_target
 
 from forge.exec import Executor
 from forge.tools.base import ToolContext
@@ -71,23 +71,11 @@ def edit_shape(name: str, arguments: dict[str, Any], exists: bool) -> tuple[str,
 
 
 def target(root: Path, raw: Any) -> tuple[Path | None, str]:
-    """`lord.hooks._target`, mirrored: (resolved path, workspace-relative
-    posix) for a path argument, or (None, raw) when it is empty, cannot be
+    """`lord.paths.workspace_target` for a tool argument: (resolved path,
+    workspace-relative posix), or (None, raw) when it is empty, cannot be
     resolved, or lies outside the workspace (the file tools refuse those on
     their own; the gate has no opinion)."""
-    text = str(raw or "")
-    if not text:
-        return None, ""
-    root = Path(root).resolve()
-    path = Path(text)
-    full = path if path.is_absolute() else root / path
-    try:
-        full = full.resolve()
-    except (OSError, RuntimeError):
-        return None, text
-    if not is_within(full, root):
-        return None, text
-    return full, full.relative_to(root).as_posix()
+    return workspace_target(Path(root).resolve(), str(raw or ""))
 
 
 def edit_request(ctx: ToolContext, name: str, arguments: dict[str, Any]) -> tuple[str, str, int] | None:
