@@ -12,6 +12,11 @@ otherwise. Background and the sources this was verified against:
 
 ## Install
 
+`lord` must be importable by the `python` on your PATH (`python3` on Linux and
+macOS); see `docs/INSTALL.md`. Since 0.2.0 the installer runs the hook command
+once from the target project and writes nothing when it cannot start, because
+Claude Code skips a hook that fails to start.
+
 ```
 python -m lord adapters list                                  # see every host and its status
 python -m lord adapters install --host claude-code --dry-run  # see the plan; writes nothing
@@ -26,9 +31,9 @@ different workspace.
 
 - `.claude/agents/lord-investigator.md`, `lord-reuse-auditor.md`,
   `lord-impact-analyst.md`, `lord-skeptical-reviewer.md`,
-  `lord-verification-reviewer.md` — five read-only subagents, each pinned
+  `lord-verification-reviewer.md`: five read-only subagents, each pinned
   `model: haiku`, mirroring LORD's own Antigravity specialist agents.
-- `.claude/settings.json` — merged, not overwritten: `env.CLAUDE_CODE_SUBAGENT_MODEL`
+- `.claude/settings.json`: merged, not overwritten: `env.CLAUDE_CODE_SUBAGENT_MODEL`
   is set as the fallback for any subagent that names no model of its own (a
   subagent's own `model:` field still wins, and the main session's model is
   never touched); and a `hooks` entry is appended for `PreToolUse` (matcher
@@ -36,11 +41,11 @@ different workspace.
   `python -m lord.hooks_claude_code <event>`. Any hook entry you already had
   for those events is kept - LORD's entry is appended once, never replaces
   what was there.
-- `CLAUDE.md` — a short delegation block between
+- `CLAUDE.md`: a short delegation block between
   `<!-- LORD:BEGIN claude-code-routing -->` / `<!-- LORD:END ... -->`
   markers, telling the main session when to delegate instead of reading
   many files inline.
-- `.claude/.lord-adapters.json` — a small hash manifest this command uses
+- `.claude/.lord-adapters.json`: a small hash manifest this command uses
   to tell "unchanged since LORD last wrote it" from "the owner edited
   this," so a re-run or a future LORD update never silently overwrites a
   customisation. Safe to commit or ignore.
@@ -61,17 +66,23 @@ Running the command again is safe:
 `PreToolUse` on `Write`/`Edit`/`MultiEdit`: a new code file with no
 `lord reuse`/`brief`/`context` this session is **denied**; an edit to a file
 nobody investigated this session is **denied**; an edit under only
-task-level evidence is **asked**; a trivial edit (≤3 lines) is always
-**allowed**. This is the exact same decision function Antigravity's hook
-calls (`lord.gate.decide_edit`) - the only new code is translating Claude
-Code's own payload in and its own `permissionDecision` out.
+task-level evidence is **asked**. An edit of at most 3 lines passes, unless a
+recorded question is still open (denied) or a material assumption is
+unconfirmed (asked). This is the same decision function every host's hook
+calls (`lord.gate.decide_edit`); this adapter only translates.
 
-`Stop`/`SubagentStop`: if any code file changed this turn, the hook runs (or
-reuses) `lord verify --run` and `lord security`. A failing detected test
-step, or a high-confidence security finding (a secret literal, a disabled
-TLS check) in a changed file, **blocks** completion with the specific
-reason, up to twice per session; after that it stops insisting, so a
-genuinely stuck session is never trapped.
+When LORD has no objection it says nothing, and Claude Code's own permission
+settings decide as usual. Before 0.2.0 it answered `allow`, which skips the
+permission prompt (ADR 0009). If you installed the adapter from an earlier
+version, updating LORD is enough: the installed hook runs the new code.
+
+`Stop`/`SubagentStop`: if the working tree has changed code files, the hook
+runs (or reuses) `lord verify --run` and scans those files. A failing detected test
+step, or a high-confidence security finding (a key or private key in the
+source, a disabled TLS check) in a changed file, **blocks** completion with
+the specific reason, up to twice per session. After that it stops insisting,
+so a stuck session is never trapped. It also lets go if verification takes
+longer than 9 minutes or LORD itself fails.
 
 `python -m lord security [--scope PATH...]` runs the same scan on demand -
 secrets, disabled TLS verification, wildcard CORS with credentials, SQL
@@ -92,12 +103,8 @@ Set them yourself if you want that trade.
 
 ## Other hosts
 
-`lord adapters list` shows two others. Gemini CLI is marked **superseded**:
-Google retired it in 2026 in favour of Antigravity CLI (`agy`), which reads
-plugins from the exact same path the Antigravity IDE does, so
-`lord plugin install` already covers it - there is nothing to generate.
-Codex is marked **deferred**: its `PreToolUse` deny hook is now confirmed
-buildable, but the exact file format for defining LORD's five subagents
-there was not pinned down with enough confidence this phase; ADR 0008 has
-the narrowed follow-up. Asking to install either returns an error naming
-the reason, not a guessed file.
+Codex has its own adapter: `docs/adapters/codex.md`. Gemini CLI is marked
+**superseded** in `lord adapters list`: Google retired it in 2026 in favour of
+Antigravity CLI (`agy`). Google documents the same plugin folder for it as for
+the Antigravity IDE, so `lord plugin install` should cover it. LORD has not
+been run there.

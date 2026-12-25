@@ -1,7 +1,14 @@
 # ADR 0008: the full enforcement contract for Claude Code, a deterministic
 security-review layer, and a corrected cross-host record
 
-Status: accepted, 2026-11-06.
+Status: accepted, 2026-11-06. Corrected and extended by ADR 0009 (2026-12-25):
+Codex is now built; the Claude Code hook no longer answers `allow`, which on
+that host skips the user's permission prompt; and three statements below were
+too strong. The TLS, CORS, `.env` and trust-setting rules are engineering
+judgement, not backed by measured rates like the secret and SQL rules. The
+completion gate scans only changed code files and blocks only on
+high-confidence findings. "Antigravity CLI is already covered" rests on
+Google's documentation, not on a run. (`docs/report.py` means `lord/report.py`.)
 
 ## Context
 

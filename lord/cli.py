@@ -176,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
     plugin.add_argument("--dry-run", action="store_true", help="report what would change; write nothing")
     plugin.add_argument("--no-cli", action="store_true", help="do not register `python -m lord` in the Python user site")
 
-    adapters = sub.add_parser("adapters", help="cross-host model-tiering adapters for other coding agents (ADR 0007): list, install")
+    adapters = sub.add_parser("adapters", help="gates and cheap-model agents for other coding agents (Claude Code, Codex): list, install")
     _add_common(adapters)
     adapters.add_argument("action", choices=ADAPTER_ACTIONS)
     adapters.add_argument("--host", default="claude-code", help="target host (default: claude-code)")

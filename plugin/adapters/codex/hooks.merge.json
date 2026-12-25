@@ -1,0 +1,29 @@
+{
+  "PreToolUse": [
+    {
+      "matcher": "^apply_patch$",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 -m lord.hooks_codex pre-tool",
+          "commandWindows": "python -m lord.hooks_codex pre-tool",
+          "timeout": 30,
+          "statusMessage": "LORD: checking the edit was investigated"
+        }
+      ]
+    }
+  ],
+  "Stop": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 -m lord.hooks_codex stop",
+          "commandWindows": "python -m lord.hooks_codex stop",
+          "timeout": 600,
+          "statusMessage": "LORD: verifying the change"
+        }
+      ]
+    }
+  ]
+}
