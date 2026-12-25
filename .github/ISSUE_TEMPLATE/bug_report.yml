@@ -1,0 +1,48 @@
+name: Bug report
+description: Something LORD did is wrong, or it did nothing when it should have.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not report security problems here. See [SECURITY.md](https://github.com/debanganghosh08/LORD_CLAUDE/blob/main/SECURITY.md).
+        Remove secrets and private paths from anything you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands, or what you asked the agent to do.
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: Where were you using LORD?
+      options:
+        - Command line only
+        - Google Antigravity
+        - Claude Code
+        - OpenAI Codex
+        - The engine (engine/)
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `python -m lord doctor`
+      description: It shows your OS paths. Shorten them if you like.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: hooks
+    attributes:
+      label: Hook log (only if a gate misbehaved)
+      description: The last few lines of `.lord/session/hooks.log` in your project.
+      render: text

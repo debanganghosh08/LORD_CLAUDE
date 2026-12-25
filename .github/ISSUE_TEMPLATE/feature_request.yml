@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest a change or an addition.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem do you have?
+      description: Describe the problem first. A concrete case where an agent went wrong helps most.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like LORD to do?
+    validations:
+      required: true
+  - type: textarea
+    id: existing
+    attributes:
+      label: Is there something close to it already?
+      description: LORD follows "reuse before create" for itself too. `python -m lord --help` and docs/ARCHITECTURE.md are good places to look.

@@ -1,4 +1,6 @@
-# LORD Security Policy
+# How LORD handles security
+
+To report a vulnerability, see [SECURITY.md](../SECURITY.md) in the repository root.
 
 ## Secrets
 
@@ -51,6 +53,10 @@ source and are tracked deliberately.
   no provider configuration. `install.json` records file hashes;
   `lord plugin status` reports any drift.
 
-## Reporting a problem
+## Adapter installation
 
-Open an issue on the GitHub repository. Do not include secrets in the report.
+- `lord adapters install` writes only inside the target project: the host's
+  own project folder (`.claude/` or `.codex/`) and one marked block in
+  `CLAUDE.md` or `AGENTS.md`. Existing settings and hooks are kept.
+- On Claude Code and Codex a hook never answers "allow". It objects or stays
+  silent, so the host's own permission rules always apply (ADR 0009).
