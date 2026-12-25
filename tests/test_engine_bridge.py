@@ -238,12 +238,12 @@ def test_a_long_failure_message_never_hides_which_test_failed(repo: Path):
     # pytest prints the whole message in its summary when CI is set, which
     # pushed the test's name out of the three lines the completion gate shows
     named = "FAILED tests/test_validators.py::test_x - AssertionError: planted"
-    output = "\n".join(["E  noise", named, *(f"message line {i}" for i in range(15)), "1 failed in 0.02s"])
+    output = "\n".join(["E  noise", named, *(f"message line {i}" for i in range(40)), "1 failed in 0.02s"])
     validators = repo / "app" / "validators.py"
     _write(validators, validators.read_text(encoding="utf-8").replace("< 100", "< 120"))
     config = load_config(repo)
     verify(config, ensure_index(config), scope=("app/validators.py",), run=True, executor=_FakeExecutor(1, stdout=output))
-    assert session.load_verification(repo)["failing"][0]["tail"] == [named, "message line 14", "1 failed in 0.02s"]
+    assert session.load_verification(repo)["failing"][0]["tail"] == [named, "message line 39", "1 failed in 0.02s"]
 
 
 @pytest.mark.parametrize("lines, expected", [

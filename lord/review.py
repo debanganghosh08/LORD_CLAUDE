@@ -149,7 +149,7 @@ def run_steps(root: Path, steps: list[Step], timeout: int = STEP_TIMEOUT, execut
         step.exit_code = completed.returncode
         step.status = "pass" if completed.returncode == 0 else "fail"
         output = (completed.stdout + "\n" + completed.stderr).strip().splitlines()
-        step.tail = output[-30:]
+        step.tail = failure_tail(output, 30)
 
 
 def failure_tail(lines: list[str], keep: int = 3) -> list[str]:
