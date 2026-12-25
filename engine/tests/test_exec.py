@@ -116,7 +116,8 @@ def test_child_sees_exactly_the_supplied_environment(monkeypatch, tmp_path: Path
     child = json.loads(done.stdout)
     assert child["FORGE_BASE"] == "1" and child["FORGE_EXTRA"] == "2"
     assert "FORGE_SENTINEL" not in child, "the parent's environment is not what the child receives"
-    assert set(child) <= set(base) | {"FORGE_EXTRA"} | {k for k in child if k.startswith("__")} | {"PYTHONUTF8"}
+    # LC_CTYPE: CPython sets it itself when it starts without a locale (PEP 538), after the launch
+    assert set(child) <= set(base) | {"FORGE_EXTRA"} | {k for k in child if k.startswith("__")} | {"PYTHONUTF8", "LC_CTYPE"}
 
 
 def test_host_runner_requires_a_base_environment():

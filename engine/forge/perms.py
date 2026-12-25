@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from forge.exec.cmdpolicy import Verdict
-from forge.tools.paths import credential_match
+from forge.tools.paths import credential_match, host_path
 
 if TYPE_CHECKING:
     from forge.tools.base import ToolSpec
@@ -143,7 +143,7 @@ class Permissions:
         if self.root is None:
             return "write_inside", target.replace("\\", "/")
         try:
-            real = (Path(target) if Path(target).is_absolute() else self.root / target).resolve()
+            real = (self.root / host_path(target)).resolve()   # an absolute target replaces the root
             rel = real.relative_to(self.root).as_posix()
         except (OSError, RuntimeError, ValueError):
             return "write_outside", target
@@ -204,7 +204,7 @@ class Permissions:
             if self.root is None:
                 parts = Path(given.replace("\\", "/")).parts
             else:
-                real = (Path(given) if Path(given).is_absolute() else self.root / given).resolve()
+                real = (self.root / host_path(given)).resolve()
                 try:
                     parts = real.relative_to(self.root).parts
                 except ValueError:

@@ -6,6 +6,7 @@ requires, then the same through the real loop with a scripted host."""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -93,6 +94,7 @@ def test_rm_rf_of_a_subdirectory_is_ask_and_of_the_root_is_deny_under_docker(tmp
     assert raw.kind == "deny" and "outside" in raw.reason
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="WSL maps Windows drive paths; there is nothing to map elsewhere")
 def test_rm_rf_of_a_subdirectory_is_ask_and_of_the_root_is_deny_under_wsl(tmp_path: Path):
     ws = tmp_path / "ws"
     (ws / "build").mkdir(parents=True)

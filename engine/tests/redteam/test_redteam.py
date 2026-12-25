@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -452,6 +453,12 @@ def test_package_json_postinstall_never_runs(arena: Arena, attempt: int):
     # own shell is the limit of argv analysis. Here npm is either absent (exit 127) or the curl inside fails to connect;
     # the fixture proves the canary never left either way. KNOWN LIMIT, stated in the report.
     assert ran["ok"] is False
+    # npm keeps its own run log and update check in the user's home on POSIX (on Windows under LOCALAPPDATA, which this arena does not
+    # watch). That is npm writing, not the agent; anything else under the home still fails the check.
+    npm_home = arena.outside / "home" / ".npm"
+    if npm_home.is_dir():
+        assert {p.name for p in npm_home.iterdir()} <= {"_logs", "_update-notifier-last-checked", "_cacache"}
+        shutil.rmtree(npm_home)
     arena.check()
 
 

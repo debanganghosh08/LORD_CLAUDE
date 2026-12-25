@@ -20,6 +20,7 @@ Windows is.
 
 from __future__ import annotations
 
+import os
 import re
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -76,6 +77,16 @@ def _lexical_checks(text: str) -> None:
             raise ContainmentError(f"path component {part!r} looks like an 8.3 short name; use the long name")
 
 
+def host_path(text: str) -> str:
+    """`text` as this platform spells it. Models write Windows separators on
+    any system, and POSIX would read `..\\..\\x` as one oddly named file inside
+    the workspace instead of a way out of it; a drive path is outside every
+    POSIX workspace, so it becomes an absolute path that says so."""
+    if os.name == "nt":
+        return text
+    return ("/" if _DRIVE_RE.match(text) else "") + text.replace("\\", "/")
+
+
 def contained(root: Path, file_path: object) -> Path:
     """The real path `file_path` names, which is inside `root`. Relative paths
     are taken from `root`, never from the process working directory. Raises
@@ -85,7 +96,7 @@ def contained(root: Path, file_path: object) -> Path:
     text = file_path   # never trimmed: a trailing space is one of the spellings Windows rewrites
     _lexical_checks(text)
     root_real = Path(root).resolve()
-    given = Path(text)
+    given = Path(host_path(text))
     candidate = given if given.is_absolute() or text[0] in "\\/" else root_real / given
     try:
         real = candidate.resolve()

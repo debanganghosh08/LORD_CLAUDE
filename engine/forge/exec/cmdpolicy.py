@@ -23,6 +23,8 @@ recognised, not what exists.
 
 from __future__ import annotations
 
+import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -164,6 +166,8 @@ def _resolve(cwd: Path, token: str) -> Path | None:
     """The real path operand `token` names, taken from `cwd`; None when it
     cannot be resolved at all. `~` is the user's home, which is outside."""
     text = token
+    if os.name != "nt" and re.match(r"[A-Za-z]:[\\/]", text):
+        text = "/" + text   # a drive path is outside every POSIX workspace, not a file name in this one
     if text.startswith("~"):
         try:
             text = str(Path(text).expanduser())
