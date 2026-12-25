@@ -1,5 +1,7 @@
 # LORD
 
+[![CI](https://github.com/debanganghosh08/LORD_CLAUDE/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/debanganghosh08/LORD_CLAUDE/actions/workflows/ci.yml)
+
 LORD makes AI coding agents look before they edit, reuse what already exists, and
 prove their work before they say "done".
 
