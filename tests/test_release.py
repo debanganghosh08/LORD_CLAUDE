@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from lord import hooks, paths, plugin, session
+from lord import __version__, hooks, paths, plugin, session
 from lord.config import load_config
 from lord.context import matching_skills
 from lord.index import ensure_index
@@ -436,3 +436,30 @@ def test_non_python_workspace_is_gated_verified_and_briefed(pricing: Path):
     names = verify(config, ensure_index(config)).meta["steps"]
     assert names == ["npm test"], "steps come from the project's manifests, not from a Python assumption"
     assert matching_skills(pricing, "reuse an existing helper before creating one", 3), "skills come from the plugin, not from the workspace"
+
+
+# --- the Python package -------------------------------------------------------------
+
+def test_the_wheel_would_carry_every_module_and_the_plugin_files():
+    """A wheel without `plugin/` installs fine and then cannot install any
+    host (found by building 0.2.0rc1); a new sub-package is just as easy to
+    forget, because the package list is explicit."""
+    import tomllib
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    listed = set(project["tool"]["setuptools"]["packages"])
+    found = {".".join(p.parent.relative_to(ROOT).parts) for p in (ROOT / "lord").rglob("__init__.py")}
+    assert listed == found | {"lord_plugin"}
+    assert project["tool"]["setuptools"]["package-dir"]["lord_plugin"] == "plugin"
+    assert project["tool"]["setuptools"]["package-data"]["lord_plugin"] == ["**/*"]
+    assert project["project"]["version"] == __version__
+
+
+def test_plugin_files_are_found_in_a_wheel_layout(tmp_path):
+    site = tmp_path / "site-packages"
+    shutil.copytree(ROOT / "lord", site / "lord", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "plugin", site / paths.PACKAGED_PLUGIN, ignore=shutil.ignore_patterns("__pycache__"))
+    code = ("from lord import adapters, paths, plugin; "
+            "print(paths.runtime_origin(), paths.plugin_root().name, adapters._adapter_source('codex').is_dir(), plugin.validate_source(*plugin.source_dirs()))")
+    done = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(site)})
+    assert done.stdout.strip() == "installed Python package lord_plugin True []", done.stderr

@@ -4,7 +4,18 @@ version = "0.2.0rc1"
 description = "LORD: a portable, model-agnostic senior-engineer harness for IDE coding agents."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Debangan Ghosh" }]
+keywords = ["ai-agents", "coding-agents", "codex", "claude-code", "antigravity", "developer-tools", "code-quality"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development :: Quality Assurance",
+]
 # LORD core deliberately has ZERO runtime dependencies. It must never require
 # a model provider SDK or an API key. See docs/ARCHITECTURE.md.
 dependencies = []
@@ -15,12 +26,29 @@ dev = ["pytest>=8"]
 [project.scripts]
 lord = "lord.cli:main"
 
+[project.urls]
+Repository = "https://github.com/debanganghosh08/LORD_CLAUDE"
+Changelog = "https://github.com/debanganghosh08/LORD_CLAUDE/blob/main/CHANGELOG.md"
+Issues = "https://github.com/debanganghosh08/LORD_CLAUDE/issues"
+
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # first version that reads an SPDX `license`
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools.packages.find]
-include = ["lord*"]
+# `lord plugin install` and `lord adapters install` copy the files in `plugin/`,
+# so a wheel carries them next to the runtime as `lord_plugin` (lord/paths.py).
+[tool.setuptools]
+packages = ["lord", "lord.extractors", "lord_plugin"]
+
+[tool.setuptools.package-dir]
+lord = "lord"
+lord_plugin = "plugin"
+
+[tool.setuptools.package-data]
+lord_plugin = ["**/*"]
+
+[tool.setuptools.exclude-package-data]
+"*" = ["**/__pycache__/*", "*.pyc"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

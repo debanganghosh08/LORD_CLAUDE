@@ -88,11 +88,10 @@ def run_doctor(root: Path) -> Report:
     )
 
     # where LORD's rules and skills come from, and which runtime is executing
-    from lord.paths import plugin_root, product_dirs, runtime_home
+    from lord.paths import plugin_root, product_dirs, runtime_home, runtime_origin
 
     plugin = plugin_root()
-    origin = "installed plugin" if plugin is not None and plugin.parent != runtime_home() else "development checkout"
-    report.add(Finding(kind="runtime", summary=f"LORD {__version__} runtime from the {origin}", severity=OK, confidence=CONFIRMED,
+    report.add(Finding(kind="runtime", summary=f"LORD {__version__} runtime from the {runtime_origin()}", severity=OK, confidence=CONFIRMED,
                        evidence=[str(runtime_home())] + ([f"plugin: {plugin}"] if plugin else [])))
     sources = product_dirs(root)
     report.add(

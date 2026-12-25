@@ -6,7 +6,6 @@ turns red on a deliberate violation."""
 from __future__ import annotations
 
 import ast
-import fnmatch
 import re
 import tomllib
 from pathlib import Path
@@ -56,16 +55,16 @@ def test_forge_import_scan_turns_red_on_a_violation(tmp_path: Path):
 
 # --- the engine never ships inside the core ------------------------------------------
 
-def test_core_wheel_discovery_cannot_pick_up_forge():
-    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    find = config["tool"]["setuptools"]["packages"]["find"]
-    include = find.get("include", ["*"])
-    assert include, "an empty include list means setuptools' default of every package"
-    for where in find.get("where", ["."]):
-        assert (ROOT / where).resolve() == ROOT, f"package discovery must search only the repository root, not {where}"
-    for candidate in ("forge", "forge.net", "engine", "engine.forge"):
-        matches = [pattern for pattern in include if fnmatch.fnmatchcase(candidate, pattern)]
-        assert not matches, f"root package discovery would ship {candidate} via {matches}"
+def test_core_wheel_cannot_pick_up_forge():
+    """The wheel's packages are listed by name (tests/test_release.py checks
+    that the list is complete), so nothing under `engine/` can slip in."""
+    tool = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]
+    packages, directories = tool["packages"], tool["package-dir"]
+    assert packages and "find" not in packages, "automatic discovery would search the whole repository"
+    for package in packages:
+        top = package.split(".")[0]
+        source = ROOT.joinpath(directories[top], *package.split(".")[1:]).resolve()
+        assert source.is_dir() and not source.is_relative_to(ENGINE), f"{package} would ship {source}"
 
 
 def test_plugin_bundle_contains_no_engine_file():

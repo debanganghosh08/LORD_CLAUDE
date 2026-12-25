@@ -45,7 +45,7 @@ from datetime import date
 from pathlib import Path
 
 from lord import __version__
-from lord.paths import PLUGIN_MANIFEST, PLUGIN_NAME, global_plugins_dir, runtime_home
+from lord.paths import PLUGIN_MANIFEST, PLUGIN_NAME, global_plugins_dir, plugin_source, runtime_home
 from lord.report import CONFIRMED, ERROR, INFO, OK, WARN, Finding, Report
 
 INSTALL_RECORD = "install.json"
@@ -68,9 +68,8 @@ SECRET_TEXT_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAIza[0-9A-Za-
 # --- source ---------------------------------------------------------------------------
 
 def source_dirs() -> tuple[Path, Path]:
-    """(plugin source, runtime package) of the development checkout this runs from."""
-    home = runtime_home()
-    return home / "plugin", home / "lord"
+    """(plugin source, runtime package) of the checkout or wheel this runs from."""
+    return plugin_source(), runtime_home() / "lord"
 
 
 def _files(base: Path) -> list[Path]:
@@ -82,9 +81,8 @@ def bundle_map(plugin_src: Path, runtime_src: Path) -> dict[str, Path]:
     out = {p.relative_to(plugin_src).as_posix(): p for p in _files(plugin_src)}
     out.update({"runtime/lord/" + p.relative_to(runtime_src).as_posix(): p for p in _files(runtime_src)
                 if p.suffix == ".py" and p.relative_to(runtime_src).as_posix() not in DEV_ONLY_MODULES})
-    license_file = runtime_src.parent / "LICENSE"
-    if license_file.is_file():
-        out["LICENSE"] = license_file
+    licenses = [runtime_src.parent / "LICENSE", *runtime_src.parent.glob("lord_harness-*.dist-info/licenses/LICENSE")]
+    out.update({"LICENSE": p for p in licenses if p.is_file()})
     return out
 
 

@@ -158,12 +158,14 @@ def state_dir(root: Path, create: bool = False) -> Path:
 
 
 # --- product location ---------------------------------------------------------------
-# The runtime (this package) is found in one of two layouts, never by an
-# absolute path: an installed plugin bundle `<plugin>/runtime/lord/`, or a
+# The runtime (this package) is found in one of three layouts, never by an
+# absolute path: an installed plugin bundle `<plugin>/runtime/lord/`, a Python
+# package `<site-packages>/lord/` next to `<site-packages>/lord_plugin/`, or a
 # development checkout `<repo>/lord/` next to the plugin source `<repo>/plugin/`.
 
 PLUGIN_NAME = "lord"
 PLUGIN_MANIFEST = "plugin.json"
+PACKAGED_PLUGIN = "lord_plugin"   # what pyproject.toml calls `plugin/` inside a wheel
 
 
 def runtime_home() -> Path:
@@ -171,15 +173,28 @@ def runtime_home() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def plugin_source() -> Path:
+    """The plugin files next to this runtime, as a checkout or a wheel lays them out."""
+    packaged = runtime_home() / PACKAGED_PLUGIN
+    return packaged if (packaged / PLUGIN_MANIFEST).is_file() else runtime_home() / "plugin"
+
+
 def plugin_root() -> Path | None:
     """The plugin this runtime belongs to: the installed bundle, or the plugin
-    source of a development checkout. None when neither layout applies."""
+    files next to the runtime. None when no layout applies."""
     home = runtime_home()
     if home.name == "runtime" and (home.parent / PLUGIN_MANIFEST).is_file():
         return home.parent
-    if (home / "plugin" / PLUGIN_MANIFEST).is_file():
-        return home / "plugin"
-    return None
+    source = plugin_source()
+    return source if (source / PLUGIN_MANIFEST).is_file() else None
+
+
+def runtime_origin() -> str:
+    """Which of the three layouts this runtime was started from, in words."""
+    plugin = plugin_root()
+    if plugin is not None and plugin.parent != runtime_home():
+        return "installed plugin"
+    return "installed Python package" if plugin is not None and plugin.name == PACKAGED_PLUGIN else "development checkout"
 
 
 def global_plugins_dir() -> Path | None:
