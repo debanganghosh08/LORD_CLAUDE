@@ -148,7 +148,7 @@ def stop_gate(ctx: ToolContext, *, executor: Executor, budget_seconds: float = S
                 break
     if cached is None:
         from lord.index import ensure_index
-        from lord.review import verify
+        from lord.review import failure_tail, verify
 
         config = load_config(root)
         started = clock()
@@ -158,7 +158,7 @@ def stop_gate(ctx: ToolContext, *, executor: Executor, budget_seconds: float = S
         cached = {
             "verdict": meta.get("verdict"), "outstanding": meta.get("outstanding", []), "advisories": meta.get("advisories", []),
             "step_results": meta.get("step_results", {}),
-            "failing": [{"summary": f.summary, "tail": f.evidence[-3:]} for f in failing],
+            "failing": [{"summary": f.summary, "tail": failure_tail(f.evidence)} for f in failing],
             "bloat_level": meta.get("bloat_level"), "elapsed": round(clock() - started, 1),
             "assumptions": meta.get("unconfirmed_material", []),
         }

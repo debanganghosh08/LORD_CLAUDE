@@ -152,6 +152,15 @@ def run_steps(root: Path, steps: list[Step], timeout: int = STEP_TIMEOUT, execut
         step.tail = output[-30:]
 
 
+def failure_tail(lines: list[str], keep: int = 3) -> list[str]:
+    """The `keep` lines that best say what failed, in their original order: the
+    runner's own `FAILED ...`/`ERROR ...` lines, then the end of the output. A
+    plain tail loses the test's name when its message spans several lines."""
+    named = [i for i, line in enumerate(lines) if line.startswith(("FAILED ", "ERROR "))][:max(1, keep - 1)]
+    rest = [i for i in range(len(lines)) if i not in named]
+    return [lines[i] for i in sorted(named + rest[len(named) - keep:])]
+
+
 def step_label(argv: list[str]) -> str:
     """The command as a reader would type it: `python -m pytest -q`, not the
     interpreter's absolute path (and never without the interpreter)."""
@@ -230,7 +239,7 @@ def verify(config: LordConfig, index: Index, scope: tuple[str, ...] = (), run: b
         severity = {"pass": OK, "fail": ERROR, "timeout": ERROR, "unavailable": WARN}[step.status]
         report.add(Finding(kind="verification-step", summary=f"{step.name}: {step.status.upper()}" + (f" (exit {step.exit_code}, {step.seconds:.1f}s)" if step.exit_code is not None else ""),
                            severity=severity, confidence=CONFIRMED if step.status in ("pass", "fail") else UNKNOWN,
-                           evidence=(step.tail[-12:] if step.status == "fail" else ([step.note] if step.note else [])),
+                           evidence=(failure_tail(step.tail, 12) if step.status == "fail" else ([step.note] if step.note else [])),
                            recommendation="fix before reporting completion" if step.status in ("fail", "timeout") else ""))
         if step.status in ("fail", "timeout"):
             outstanding.append(f"{step.name} {step.status}")
@@ -274,7 +283,7 @@ def verify(config: LordConfig, index: Index, scope: tuple[str, ...] = (), run: b
     report.meta["report_block"] = "\n".join(block)
     report.add(Finding(kind="report-block", summary="paste this into the final report", severity=INFO, confidence=CONFIRMED if run else INFERRED, evidence=block))
     if run:
-        failing = [{"summary": f.summary, "tail": f.evidence[-3:]} for f in report.findings if f.kind == "verification-step" and f.severity == ERROR]
+        failing = [{"summary": f.summary, "tail": failure_tail(f.evidence)} for f in report.findings if f.kind == "verification-step" and f.severity == ERROR]
         session.save_verification(root, {"ran": True, "verdict": verdict, "outstanding": outstanding, "advisories": advisories, "failing": failing,
                                           "step_results": report.meta["step_results"], "bloat_level": level, "assumptions": assumptions,
                                           "report_block": report.meta["report_block"]})

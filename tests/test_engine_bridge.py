@@ -234,6 +234,29 @@ def test_verify_run_passes_the_executor_through_and_reports_its_result(repo: Pat
     assert session.load_verification(repo)["failing"][0]["summary"].startswith("pytest: FAIL (exit 5")
 
 
+def test_a_long_failure_message_never_hides_which_test_failed(repo: Path):
+    # pytest prints the whole message in its summary when CI is set, which
+    # pushed the test's name out of the three lines the completion gate shows
+    named = "FAILED tests/test_validators.py::test_x - AssertionError: planted"
+    output = "\n".join(["E  noise", named, *(f"message line {i}" for i in range(15)), "1 failed in 0.02s"])
+    validators = repo / "app" / "validators.py"
+    _write(validators, validators.read_text(encoding="utf-8").replace("< 100", "< 120"))
+    config = load_config(repo)
+    verify(config, ensure_index(config), scope=("app/validators.py",), run=True, executor=_FakeExecutor(1, stdout=output))
+    assert session.load_verification(repo)["failing"][0]["tail"] == [named, "message line 14", "1 failed in 0.02s"]
+
+
+@pytest.mark.parametrize("lines, expected", [
+    (["a", "b", "c", "d"], ["b", "c", "d"]),
+    (["a", "FAILED t::x", "!!!", "1 failed"], ["FAILED t::x", "!!!", "1 failed"]),
+    (["FAILED t::x", "ERROR t::y", "FAILED t::z", "m", "3 failed"], ["FAILED t::x", "ERROR t::y", "3 failed"]),
+    (["only"], ["only"]),
+    ([], []),
+])
+def test_failure_tail_keeps_named_failures_and_the_end_in_order(lines, expected):
+    assert review.failure_tail(lines) == expected
+
+
 def test_run_steps_without_an_executor_still_runs_on_the_host(tmp_path: Path):
     steps = [
         Step("passes", [sys.executable, "-c", "print('ok')"], "x"),

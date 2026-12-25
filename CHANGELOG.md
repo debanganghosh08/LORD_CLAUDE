@@ -85,6 +85,8 @@ Live testing so far:
 These problems were found and fixed during development.
 
 - **The wheel could not install any host.** The files in `plugin/` were not packaged.
+- The completion gate could leave out the name of the failing test when pytest printed a
+  long message, as it does on CI. It now always shows it.
 - The Claude Code hook used the wrong folder as the workspace when the session
   started in a subdirectory, and missed files given as Git Bash style paths.
 - Installing an adapter no longer changes the line endings of your `CLAUDE.md`, and

@@ -201,7 +201,7 @@ def decide_completion(root: Path, conversation: str, budget_seconds: float = STO
     if cached is None:
         from lord.config import load_config
         from lord.index import ensure_index
-        from lord.review import verify
+        from lord.review import failure_tail, verify
 
         config = load_config(root)
         started = time.time()
@@ -210,7 +210,7 @@ def decide_completion(root: Path, conversation: str, budget_seconds: float = STO
         failing = [f for f in report.findings if f.kind == "verification-step" and f.severity == "error"]
         cached = {
             "verdict": meta.get("verdict"), "outstanding": meta.get("outstanding", []), "advisories": meta.get("advisories", []), "step_results": meta.get("step_results", {}),
-            "failing": [{"summary": f.summary, "tail": f.evidence[-3:]} for f in failing],
+            "failing": [{"summary": f.summary, "tail": failure_tail(f.evidence)} for f in failing],
             "bloat_level": meta.get("bloat_level"), "elapsed": round(time.time() - started, 1),
             "assumptions": meta.get("unconfirmed_material", []),
         }
