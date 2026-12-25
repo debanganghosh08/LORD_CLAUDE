@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: ${{ matrix.suite }} / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.15"]
+        suite: [core, engine]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      # Only pytest: both suites find the code through their own pytest settings.
+      - run: python -m pip install "pytest>=8"
+      - run: python -m pytest -rs
+        working-directory: ${{ matrix.suite == 'engine' && 'engine' || '.' }}
+
+  package:
+    name: wheel / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: python -m pip install build && python -m build
+      - name: Install the wheel and use it from an unrelated project
+        run: |
+          python -m pip install dist/*.whl
+          project="$(mktemp -d)" && cd "$project" && git init -q
+          lord --help > /dev/null
+          lord doctor
+          for host in claude-code codex; do lord adapters install --host "$host"; done
+          payload='{"cwd": ".", "tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Add File: new.py\n+x = 1\n*** End Patch"}}'
+          echo "$payload" | python -m lord.hooks_codex pre-tool | tee answer.json
+          grep -q '"permissionDecision": "deny"' answer.json
